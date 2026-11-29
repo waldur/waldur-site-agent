@@ -34,7 +34,9 @@ RUN if [ -n "$VERSION" ]; then python3 scripts/bump_versions.py "$VERSION"; fi
 # module on every process start -- including the ~3000-module generated API
 # client, on every kubelet probe tick. compileall covers /app itself, which is
 # on PYTHONPATH and so shadows the installed copy.
-RUN uv sync --all-packages --no-dev --compile-bytecode \
+# --no-cache keeps uv's download cache out of the layer: it was a second copy
+# of every installed package under /root/.cache/uv.
+RUN uv sync --all-packages --no-dev --no-cache --compile-bytecode \
     && python3 -m compileall -q /app/waldur_site_agent /app/plugins
 
 # Create non-root user
