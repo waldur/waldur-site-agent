@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from waldur_site_agent_ceph_s3.settings import (
+from waldur_site_agent_ceph_s3.access import (
     RADOSGW,
     resolve_flavour,
     validate_settings,
