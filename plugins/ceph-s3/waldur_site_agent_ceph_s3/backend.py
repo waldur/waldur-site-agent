@@ -29,6 +29,11 @@ from waldur_site_agent.backend import (
 )
 from waldur_site_agent.backend.exceptions import DuplicateResourceError
 
+from .access import (
+    resolve_flavour,
+    validate_components,
+    validate_settings,
+)
 from .clients.base import BaseS3AdminClient
 from .clients.iam import AccountIamClient
 from .clients.radosgw import RadosGWClient
@@ -40,11 +45,6 @@ from .exceptions import (
     CephS3Error,
     CephS3UserExistsError,
     CephS3UserNotFoundError,
-)
-from .settings import (
-    resolve_flavour,
-    validate_components,
-    validate_settings,
 )
 from .tenant import (
     DEFAULT_TENANT_TEMPLATE,
