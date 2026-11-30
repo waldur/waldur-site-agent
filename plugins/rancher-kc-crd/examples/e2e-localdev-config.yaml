@@ -58,13 +58,12 @@ offerings:
       context: "docker-desktop"
 
       # Project-scope role mapping. Waldur role names (left) → Rancher
-      # project role-template IDs (right). Roles outside this map are
-      # silently skipped by the plugin.
+      # project role-template IDs (right). Each entry is a binding on
+      # every CR; roles outside this map get no binding.
       role_map:
         ingress_manage: "ingress-manage"
         configmaps_manage: "configmaps-manage"
-        # Pre-existing roles also mapped so existing CRs continue to
-        # bind their members. Adjust to your offering's actual roles.
+        # Adjust to your offering's actual roles.
         "something else": "project-member"
 
       # Cluster-scope role mapping (operator 0.4.0+). Waldur role names
@@ -74,17 +73,6 @@ offerings:
         cluster_owner: "cluster-owner"
         clustercatalogs_view: "clustercatalogs-view"
 
-      # Default user identifier path: Waldur username matched against
-      # Keycloak username. The dev-stack users 'test-rancher-00' and
-      # 'test-rancher-01' have identical usernames in the riigipilv
-      # Keycloak realm, so the operator's add_user_to_group resolves
-      # them via username lookup and the membership lands.
-      keycloak_use_user_id: false
-
-      # Keep default Keycloak group naming for back-compat. Switch to
-      # the recommended human-readable opt-in template when migrating
-      # a fresh deployment (changing it after the fact orphans the
-      # old groups -- see plugins/rancher-kc-crd/README.md note A).
-      parent_group_name: "c_${cluster_id}"
+      # Group names the Keycloak mapper renders too (the defaults).
       group_name_template: "c_${cluster_id}_${rp_uuid}_${role_name}"
-      cluster_group_name_template: "c_${cluster_id}_cluster_${role_name}"
+      cluster_group_name_template: "c_${cluster_id}_${resource_uuid}_cluster_${role_name}"

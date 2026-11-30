@@ -1,7 +1,7 @@
 # Manual Testing Guide
 
-A step-by-step walkthrough for setting up and testing the Rancher +
-Keycloak membership sync (this plugin, paired with the
+A step-by-step walkthrough for setting up and testing Rancher access
+from Waldur (this plugin, paired with the
 [`rancher-keycloak-operator`][operator-github]) entirely through the
 Waldur web UI, without needing a fully working provisioning backend.
 
@@ -15,8 +15,11 @@ architecture details.
 ## What you'll need before starting
 
 - The `rancher-keycloak-operator` already installed and running against
-  your target Rancher and Keycloak instances (see the operator's own
-  setup docs).
+  your target Rancher with `MEMBERSHIP_MODE=token` (see the operator's
+  own setup docs).
+- Rancher signing in through a Keycloak that runs the Waldur protocol
+  mapper, which writes the user's group names into the token. The
+  mapper and this plugin must render the same group name templates.
 - A Rancher cluster you can point the test at. It needs to be genuinely
   **Active** in Rancher — an imported cluster (pointing at a real,
   reachable Kubernetes API server) is the easiest way to get that
@@ -24,8 +27,6 @@ architecture details.
   cluster will sit in "Updating" forever unless you actually attach a
   node to it, so avoid that path for a quick test.
 - Staff/provider access in Waldur to create an offering.
-- The people you want to test with already having accounts in
-  Keycloak (see the username note in Step 4 — this trips people up).
 
 ## Step 1 — Create the offering
 
@@ -42,15 +43,14 @@ architecture details.
      this is required before you can add anyone to a resource project.
      If you skip this, adding a member to a resource project will tell
      you no roles are set up yet.
-   - One role with scope **"Resource"** (e.g. `project_admin`) if you
-     want to test resource-wide access.
+   - One role with scope **"Resource"** (e.g. `cluster_admin`) if you
+     want to test cluster-wide access (mapped in `cluster_role_map`).
 
    **Name these roles exactly like the keys in `role_map` in the
    site-agent config for this offering** (Step 5) — e.g. `project_member`,
    `project_admin`. A role that exists in Waldur but has no matching
-   `role_map` key is skipped entirely: members with that role get no
-   Keycloak group and no Rancher binding at all, with only a log
-   warning to explain why.
+   `role_map` key has no Rancher binding, so holding it grants nothing
+   in Rancher.
 
 ## Step 2 — Get a resource into place
 
@@ -78,24 +78,15 @@ architecture details.
    alone isn't enough. Add them to the project first (any role), then
    add them to the resource project.
 
-## Step 4 — Keycloak username: the one thing to get right
+## Step 4 — Rancher role templates
 
-The plugin matches people to Keycloak by their actual Waldur account
-**username** — the same one they log in with — not any
-offering-specific display name or generated identifier. If you're used
-to other agent-backed offerings that generate a separate per-offering
-account name for each user, this is different: that generated name is
-never sent to Keycloak.
+Apply the `waldur-project-admin` and `waldur-cluster-admin` role
+templates from the operator repository's `examples/` to the Rancher
+management cluster, so the role maps below can point at them (see
+"Rancher roles" in `README.md` for why `project-owner` and
+`cluster-owner` are not used).
 
-Before syncing, make sure everyone you added in Step 3 already has an
-account in Keycloak under their real Waldur username. If they don't,
-they'll be silently skipped — the resource project, Rancher project,
-and Keycloak group all get created and look healthy, but that
-particular person just won't show up as a group member. They'll pick
-up membership automatically the next time the sync runs after their
-Keycloak account exists.
-
-## Step 5 — Run the sync
+## Step 5 — Run the agent
 
 Configure a site-agent offering entry pointing at this offering's
 UUID, using this plugin for membership sync only (leave provisioning
@@ -117,7 +108,8 @@ offerings:
       kubeconfig_path: "<path to a local kubeconfig for the operator's cluster>"
       namespace: "waldur-system"
       context: "<kubeconfig context to use>"
-      role_map: { project_member: "project-member", project_admin: "project-owner" }
+      role_map: { project_member: "project-member", project_admin: "waldur-project-admin" }
+      cluster_role_map: { cluster_admin: "waldur-cluster-admin" }
 ```
 
 `role_map` values are the Rancher role template IDs the roles bind
@@ -127,8 +119,8 @@ with every available setting.
 
 The `waldur_api_url`/`waldur_api_token` duplication under
 `backend_settings` is intentional, not a copy-paste mistake — leave
-both copies in. This plugin reads ResourceProjects and UserRoles
-straight from Waldur itself, which most other backends never need to
+both copies in. This plugin reads ResourceProjects straight from
+Waldur itself, which most other backends never need to
 do, so it keeps its own separate credentials for that.
 
 Run the agent against that config from the `waldur-site-agent` repo
@@ -141,26 +133,24 @@ uv run waldur_site_agent --mode membership_sync --config-file <path-to-your-conf
 (Drop `uv run` if you're running from an already-activated
 virtualenv.) It keeps running in the foreground and re-syncs on an
 interval, so leave it running while you test and stop it with
-`Ctrl+C` when you're done. Each pass picks up your resource projects
-and members and pushes them through to the operator.
+`Ctrl+C` when you're done. Each pass writes one object per resource
+project, with a binding per mapped role, for the operator. Members are
+not synced: who holds a role is read from Waldur when they log in.
 
 ## Step 6 — Verify
 
-- In your Kubernetes cluster, list the sync objects the plugin creates
-  in the operator's namespace and check their status — a healthy one
-  reports ready on every condition (project created, groups created,
-  bindings created, members synced).
-- In Rancher, confirm the project exists and has the expected role
-  bindings.
-- In Keycloak, confirm the group exists under the expected parent
-  group, and that your test users are members.
+- In your Kubernetes cluster, list the objects the plugin creates in
+  the operator's namespace (`kubectl get mrp -n waldur-system`) and
+  check their status — a healthy one reports ready on every condition.
+- In Rancher, confirm the project exists and has one role binding per
+  mapped role, each bound to a group named like the plugin's template.
 - **End-to-end check:** log in to Rancher as one of the added members
   (via Keycloak SSO) and confirm they can see the cluster and the
-  resource project you created for them. This is the real proof the
-  whole chain worked — CR, Keycloak group, and Rancher binding all
-  have to be correct for the project to actually show up.
-- If a user is missing, re-check Step 4 first — it's the most common
-  cause by far.
+  resource project you created for them. A role granted in Waldur
+  takes effect at the user's next login.
+- If a user is missing access, evaluate their token in Keycloak
+  (Clients → Client scopes → Evaluate) and compare its group names
+  with the bindings' group names.
 
 ## Quick troubleshooting
 
@@ -168,5 +158,6 @@ and members and pushes them through to the operator.
 |---|---|
 | "No roles have been set up for project members yet" | Missing resource-project-scope role — see Step 1. |
 | Order stuck in "Executing" | No live backend — use "Mark as done" (Step 2, needs the Step 1 toggle). |
-| One user missing from the Keycloak group, rest looks synced | Username mismatch — see Step 4. |
+| Role in Waldur, no access in Rancher | No login since the grant, or the mapper renders another group name. |
+| Binding errors with `UnknownRoleTemplate` | Role template from Step 4 not applied. |
 | Rancher cluster stuck in "Updating" | Likely a "Custom" cluster with no node attached — import instead. |

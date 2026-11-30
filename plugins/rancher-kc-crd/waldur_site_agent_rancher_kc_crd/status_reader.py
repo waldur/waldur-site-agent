@@ -1,8 +1,7 @@
 """Read CRD status into Waldur-shaped structures.
 
-Produces three things the Waldur side cares about: the actual user set
-synced into Keycloak, drift signals between Waldur and the operator,
-and a compact ``backend_metadata`` snapshot for the resource detail page.
+Produces a compact ``backend_metadata`` snapshot for the resource detail
+page and the terminal error, if any, to surface back to Waldur.
 """
 
 from typing import Any
@@ -15,36 +14,6 @@ PHASE_DELETING = "Deleting"
 # Conditions can be reported as either Python bool True or the string
 # "True" depending on how the operator serializes them — accept both.
 _TRUTHY_CONDITION_VALUES = ("True", True)
-
-
-def extract_synced_users(status: dict) -> set[str]:
-    """Flatten ``status.keycloakRoleBindings[].syncedMembers[]`` into a set.
-
-    Member entries can be either a dict ``{"userIdentifier": "..."}`` or
-    a bare string. Returns the set of identifiers that the operator has
-    confirmed are in Keycloak.
-    """
-    out: set[str] = set()
-    for rb in (status or {}).get("keycloakRoleBindings") or []:
-        for m in rb.get("syncedMembers") or []:
-            ident = m.get("userIdentifier") if isinstance(m, dict) else m
-            if ident:
-                out.add(ident)
-    return out
-
-
-def detect_drift(desired: set[str], synced: set[str]) -> tuple[set[str], set[str]]:
-    """Compare what Waldur wants vs what the operator confirms in Keycloak.
-
-    Returns ``(missing_in_keycloak, present_only_in_keycloak)``.
-
-    - ``missing_in_keycloak``: Waldur granted a role but the operator
-      hasn't propagated it (could be in-flight or stuck).
-    - ``present_only_in_keycloak``: someone added a member in Keycloak
-      out-of-band (or via direct CR edit). Caller decides whether to
-      reflect-back or reconcile-out.
-    """
-    return desired - synced, synced - desired
 
 
 def build_backend_metadata(status: dict) -> dict[str, Any]:
@@ -62,7 +31,6 @@ def build_backend_metadata(status: dict) -> dict[str, Any]:
     md: dict[str, Any] = {
         "phase": status.get("phase"),
         "rancher_project_id": status.get("rancherProjectId"),
-        "keycloak_parent_group_id": status.get("keycloakParentGroupId"),
         "last_reconcile_time": status.get("lastReconcileTime"),
         "observed_generation": status.get("observedGeneration"),
     }
@@ -85,7 +53,6 @@ def build_backend_metadata(status: dict) -> dict[str, Any]:
             "group_name": rb.get("groupName"),
             "keycloak_group_id": rb.get("keycloakGroupId"),
             "rancher_binding_id": rb.get("rancherBindingId"),
-            "member_count": rb.get("memberCount"),
         }
         for rb in (status.get("keycloakRoleBindings") or [])
     ]

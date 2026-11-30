@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 from waldur_site_agent_rancher_kc_crd import import_existing as ie
-from waldur_site_agent_rancher_kc_crd.translator import (
+from waldur_site_agent_rancher_kc_crd.import_existing import (
     LEGACY_USERNAME_IDENTITY,
     LEGACY_UUID_IDENTITY,
     IdentitySettings,
@@ -245,6 +245,25 @@ class FakeRancher:
     def user_principal_ids(self, user_id):
         return self.users.get(user_id, [])
 
+    # Adoption annotation (apply)
+    annotated = None
+    fail_annotate = False
+
+    def project(self, project_id):
+        for projects in self.projects_by_cluster.values():
+            for project in projects:
+                if project["id"] == project_id:
+                    return project
+        raise httpx.HTTPStatusError("404", request=None, response=None)
+
+    def annotate_project(self, project_id, key, value):
+        if self.fail_annotate:
+            raise httpx.HTTPError("403 Forbidden")
+        if self.annotated is None:
+            self.annotated = {}
+        self.annotated[project_id] = (key, value)
+        self.project(project_id).setdefault("annotations", {})[key] = value
+
 
 class FakeKeycloak:
     def __init__(self):
@@ -387,7 +406,7 @@ ROLE_MAP = {"project_member": "project-member", "project_admin": "project-owner"
 CLUSTER_ROLE_MAP = {"resource_member": "cluster-member"}
 
 
-def make_importer(waldur, execute=False, cluster_role_map=CLUSTER_ROLE_MAP):
+def make_importer(waldur, execute=False, cluster_role_map=CLUSTER_ROLE_MAP, rancher=None):
     return ie.Importer(
         waldur,
         "offering",
@@ -395,6 +414,7 @@ def make_importer(waldur, execute=False, cluster_role_map=CLUSTER_ROLE_MAP):
         cluster_role_map,
         LEGACY_USERNAME_IDENTITY,
         execute=execute,
+        rancher=rancher,
     )
 
 
@@ -622,6 +642,86 @@ class TestReviewFixes:
         assert calls == ["u-oidc"]
 
 
+class TestAdoptionAnnotation:
+    """The operator adopts a Rancher project only by its resource-project annotation."""
+
+    KEY = "waldur/resource_project_uuid"
+    RESOURCE = "aaaaaaaa000000000000000000000001"
+
+    def _run(self, inventory_cluster, waldur, rancher, execute):
+        importer = make_importer(waldur, execute=execute, cluster_role_map={}, rancher=rancher)
+        importer.import_cluster(inventory_cluster, ["analytics"])
+        return importer
+
+    def test_dry_run_reports_the_annotation_and_writes_nothing(self, inventory_cluster):
+        rancher = FakeRancher()
+        importer = self._run(inventory_cluster, FakeWaldur(), rancher, execute=False)
+        assert rancher.annotated is None
+        marks = [a for a in importer.actions if a["op"] == "annotate"]
+        assert [a["what"] for a in marks] == [f"{self.KEY}=<uuid of the new resource project>"]
+
+    def test_new_resource_project_uuid_is_written(self, inventory_cluster):
+        rancher = FakeRancher()
+        self._run(inventory_cluster, FakeWaldur(), rancher, execute=True)
+        assert rancher.annotated == {"c-1:p-a": (self.KEY, f"{1:032x}")}
+
+    def test_existing_resource_project_without_annotation(self, inventory_cluster):
+        waldur = FakeWaldur()
+        waldur.rps[self.RESOURCE] = [{"uuid": "e" * 32, "name": "analytics", "backend_id": "c-1:p-a"}]
+        rancher = FakeRancher()
+        self._run(inventory_cluster, waldur, rancher, execute=True)
+        assert rancher.annotated == {"c-1:p-a": (self.KEY, "e" * 32)}
+
+    def test_matching_annotation_is_left_alone(self, inventory_cluster):
+        waldur = FakeWaldur()
+        waldur.rps[self.RESOURCE] = [{"uuid": "e" * 32, "name": "analytics", "backend_id": "c-1:p-a"}]
+        rancher = FakeRancher()
+        rancher.project("c-1:p-a")["annotations"] = {self.KEY: "e" * 32}
+        importer = self._run(inventory_cluster, waldur, rancher, execute=True)
+        assert rancher.annotated is None
+        assert any(
+            a["op"] == "exists" and self.KEY in (a.get("what") or "") for a in importer.actions
+        )
+        # Grants still go ahead.
+        assert waldur.added
+
+    @pytest.mark.parametrize("existing_rp", [True, False])
+    def test_project_marked_for_another_resource_project_is_skipped(
+        self, inventory_cluster, existing_rp
+    ):
+        waldur = FakeWaldur()
+        if existing_rp:
+            waldur.rps[self.RESOURCE] = [
+                {"uuid": "e" * 32, "name": "analytics", "backend_id": "c-1:p-a"}
+            ]
+        rancher = FakeRancher()
+        rancher.project("c-1:p-a")["annotations"] = {self.KEY: "9" * 32}
+        importer = self._run(inventory_cluster, waldur, rancher, execute=True)
+        assert rancher.annotated is None
+        assert waldur.created == []
+        assert waldur.added == []
+        skips = [a["reason"] for a in importer.actions if a["op"] == "skip"]
+        assert any("9" * 32 in r for r in skips)
+
+    def test_annotation_failure_is_an_error(self, inventory_cluster):
+        rancher = FakeRancher()
+        rancher.fail_annotate = True
+        importer = self._run(inventory_cluster, FakeWaldur(), rancher, execute=True)
+        failed = [a for a in importer.actions if a.get("error")]
+        assert [a["op"] for a in failed] == ["annotate"]
+
+    def test_annotate_keeps_other_annotations(self, respx_mock):
+        url = "https://rancher.example.com/v3/projects/c-1:p-a"
+        respx_mock.get(url).respond(json={"id": "c-1:p-a", "annotations": {"other": "x"}})
+        put = respx_mock.put(url).respond(json={})
+        ie.RancherApi("https://rancher.example.com", "t").annotate_project(
+            "c-1:p-a", self.KEY, "e" * 32
+        )
+        assert json.loads(put.calls.last.request.content) == {
+            "annotations": {"other": "x", self.KEY: "e" * 32}
+        }
+
+
 class TestLoadOffering:
     def test_picks_rancher_kc_crd_offering(self, tmp_path):
         config = tmp_path / "config.yaml"
@@ -801,10 +901,15 @@ def test_cli_inventory_then_apply(cli_env, tmp_path, respx_mock):
         201, json={"expiration_time": None}
     )
 
+    project_url = f"{RANCHER}/projects/c-1:p-a"
+    respx_mock.get(project_url).respond(json={"id": "c-1:p-a", "annotations": {}})
+    annotated = respx_mock.put(project_url).respond(json={})
+
     # Dry run first: reads only.
     assert ie.main(["apply", "-c", str(cli_env), "-i", str(inventory)]) == 0
     assert not created.called
     assert not added.called
+    assert not annotated.called
 
     assert ie.main(["apply", "-c", str(cli_env), "-i", str(inventory), "--execute"]) == 0
     assert json.loads(created.calls.last.request.content) == {
@@ -815,3 +920,110 @@ def test_cli_inventory_then_apply(cli_env, tmp_path, respx_mock):
     assert created.calls.last.request.headers["Authorization"] == "Token staff-token"
     assert json.loads(backend_id.calls.last.request.content) == {"backend_id": "c-1:p-a"}
     assert json.loads(added.calls.last.request.content) == {"user": "a1" * 16, "role": RP_ROLE}
+    assert json.loads(annotated.calls.last.request.content) == {
+        "annotations": {"waldur/resource_project_uuid": "e" * 32}
+    }
+    assert annotated.calls.last.request.headers["Authorization"] == "Bearer r-token"
+
+
+# ---------------------------------------------------------------------
+# Identity settings (read by the import tool)
+# ---------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, ie.IdentitySettings("username", "username", None, "${value}", True)),
+        (
+            {"keycloak_use_user_id": True},
+            ie.IdentitySettings("uuid", "id", None, "${value}", False),
+        ),
+        (
+            {"keycloak_use_user_id": False, "keycloak_user_identity_source": "uuid"},
+            ie.IdentitySettings("uuid", "username", None, "${value}", True),
+        ),
+        (
+            {
+                "keycloak_user_identity_source": "civil_number",
+                "keycloak_user_identity_template": "EE${value}",
+            },
+            ie.IdentitySettings("civil_number", "username", None, "EE${value}", True),
+        ),
+        (
+            {
+                "keycloak_user_identity_source": "civil_number",
+                "keycloak_user_lookup": "attribute",
+                "keycloak_lookup_attribute": "personalCode",
+            },
+            ie.IdentitySettings("civil_number", "attribute", "personalCode", "${value}", False),
+        ),
+        (
+            {
+                "keycloak_user_identity_source": "civil_number",
+                "keycloak_user_identity_lowercase": False,
+            },
+            ie.IdentitySettings("civil_number", "username", None, "${value}", False),
+        ),
+    ],
+)
+def test_identity_settings_resolve(settings, expected):
+    assert ie.resolve_identity_settings(settings) == expected
+
+
+@pytest.mark.parametrize(
+    ("settings", "error"),
+    [
+        (
+            {"keycloak_user_identity_source": "civil_number", "keycloak_user_lookup": "id"},
+            "only works with keycloak_user_identity_source=uuid",
+        ),
+        ({"keycloak_user_lookup": "id"}, "only works with keycloak_user_identity_source=uuid"),
+        ({"keycloak_user_lookup": "attribute"}, "requires keycloak_lookup_attribute"),
+        ({"keycloak_lookup_attribute": "personalCode"}, "only used with"),
+        (
+            {"keycloak_use_user_id": True, "keycloak_user_identity_source": "civil_number"},
+            "deprecated form",
+        ),
+        (
+            {
+                "keycloak_use_user_id": True,
+                "keycloak_user_lookup": "attribute",
+                "keycloak_lookup_attribute": "a",
+            },
+            "deprecated form",
+        ),
+        ({"keycloak_user_identity_template": "EE"}, "must contain"),
+        ({"keycloak_user_identity_source": "email"}, "keycloak_user_identity_source"),
+    ],
+)
+def test_invalid_identity_settings_are_rejected(settings, error):
+    with pytest.raises(ValueError, match=error):
+        ie.resolve_identity_settings(settings)
+
+
+def test_identity_flags_override_the_offering_settings():
+    args = ie.build_parser().parse_args(
+        [
+            "inventory",
+            "-c",
+            "agent.yaml",
+            "--identity-source",
+            "civil_number",
+            "--user-lookup",
+            "attribute",
+            "--lookup-attribute",
+            "personalCode",
+            "--identity-template",
+            "EE${value}",
+            "--no-identity-lowercase",
+        ]
+    )
+    assert ie.identity_from_args(args, {"keycloak_user_identity_source": "uuid"}) == (
+        ie.IdentitySettings("civil_number", "attribute", "personalCode", "EE${value}", False)
+    )
+
+
+def test_identity_defaults_come_from_the_offering():
+    args = ie.build_parser().parse_args(["apply", "-c", "agent.yaml"])
+    assert ie.identity_from_args(args, {"keycloak_use_user_id": True}) == ie.LEGACY_UUID_IDENTITY
+    assert ie.identity_from_args(args, {}) == ie.LEGACY_USERNAME_IDENTITY

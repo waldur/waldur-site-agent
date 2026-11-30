@@ -3,65 +3,6 @@
 from waldur_site_agent_rancher_kc_crd import status_reader as s
 
 # ---------------------------------------------------------------------
-# extract_synced_users
-# ---------------------------------------------------------------------
-
-
-class TestExtractSyncedUsers:
-    def test_flattens_role_bindings(self):
-        status = {
-            "keycloakRoleBindings": [
-                {
-                    "groupName": "g1",
-                    "syncedMembers": [
-                        {"userIdentifier": "alice"},
-                        {"userIdentifier": "bob"},
-                    ],
-                },
-                {
-                    "groupName": "g2",
-                    "syncedMembers": [{"userIdentifier": "carol"}],
-                },
-            ]
-        }
-        assert s.extract_synced_users(status) == {"alice", "bob", "carol"}
-
-    def test_returns_empty_for_missing_status(self):
-        assert s.extract_synced_users({}) == set()
-        assert s.extract_synced_users({"phase": "Pending"}) == set()
-
-    def test_handles_string_member_form(self):
-        status = {
-            "keycloakRoleBindings": [
-                {"syncedMembers": ["alice", "bob"]},
-            ]
-        }
-        assert s.extract_synced_users(status) == {"alice", "bob"}
-
-
-# ---------------------------------------------------------------------
-# detect_drift
-# ---------------------------------------------------------------------
-
-
-class TestDetectDrift:
-    def test_no_drift(self):
-        missing, extra = s.detect_drift({"a", "b"}, {"a", "b"})
-        assert missing == set()
-        assert extra == set()
-
-    def test_missing_in_keycloak(self):
-        missing, extra = s.detect_drift({"a", "b"}, {"a"})
-        assert missing == {"b"}
-        assert extra == set()
-
-    def test_present_only_in_keycloak(self):
-        missing, extra = s.detect_drift({"a"}, {"a", "eve"})
-        assert missing == set()
-        assert extra == {"eve"}
-
-
-# ---------------------------------------------------------------------
 # build_backend_metadata
 # ---------------------------------------------------------------------
 
@@ -112,8 +53,6 @@ class TestBuildBackendMetadata:
                     "groupName": "c_x_admin",
                     "keycloakGroupId": "kg-1",
                     "rancherBindingId": "rb-1",
-                    "memberCount": 3,
-                    "syncedMembers": ["a", "b", "c"],
                 }
             ]
         }
@@ -123,7 +62,6 @@ class TestBuildBackendMetadata:
                 "group_name": "c_x_admin",
                 "keycloak_group_id": "kg-1",
                 "rancher_binding_id": "rb-1",
-                "member_count": 3,
             }
         ]
 
