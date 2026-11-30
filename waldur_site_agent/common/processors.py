@@ -182,6 +182,7 @@ from waldur_site_agent.backend.exceptions import BackendError
 from waldur_site_agent.backend.structures import BackendResourceInfo
 from waldur_site_agent.common import (
     agent_identity_management,
+    initial_passwords,
     resource_api_keys,
     spending_limits,
     structures,
@@ -415,6 +416,9 @@ class OfferingBaseProcessor(abc.ABC):
 
         # Per-cycle cache for offering users (avoids redundant API calls)
         self._offering_users_cache: list[OfferingUser] | None = None
+        # Offering users still waiting for an initial password, read once per pass
+        # (see initial_passwords); None until read.
+        self._initial_passwords_waiting: dict[str, str] | None = None
         # Unfiltered username set used when preserve_unmanaged_backend_users is on.
         self._known_offering_usernames_cache: set[str] | None = None
         # Set when the unfiltered fetch fails; remaining resources skip the retry.
@@ -3418,9 +3422,41 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
                 waldur_resource.backend_id,
             )
 
+        # After the members: the backend creates an account, and its password,
+        # when it adds a member.
+        try:
+            self._push_initial_passwords(existing_usernames | added_usernames)
+        except Exception:
+            logger.exception(
+                "Unable to store the initial passwords of resource %s (%s) in Waldur",
+                waldur_resource.name,
+                waldur_resource.backend_id,
+            )
+
         self._report_membership_sync_statuses(waldur_resource)
 
         return existing_usernames | added_usernames
+
+    def _push_initial_passwords(self, members: set[str]) -> None:
+        """Hand Waldur the initial passwords of ``members`` it does not hold yet."""
+        if not members or not initial_passwords.wants_initial_passwords(self.resource_backend):
+            return
+        if self._initial_passwords_waiting is None:
+            # Taken before listing: if the listing fails, the rest of the pass
+            # does not repeat it for every resource.
+            self._initial_passwords_waiting = {}
+            self._initial_passwords_waiting = (
+                initial_passwords.waiting_offering_users(
+                    self.waldur_rest_client, str(self.offering.uuid)
+                )
+                or {}
+            )
+        initial_passwords.push_initial_passwords(
+            self.waldur_rest_client,
+            self.resource_backend,
+            self._initial_passwords_waiting,
+            members,
+        )
 
     def _log_user_sync_failures(
         self,

@@ -57,6 +57,11 @@ META_KEY = "waldur_api_key"
 # rather than one it found on the proxy: only those are ever deleted by the prune.
 META_CHAT_ACCOUNT = "waldur_openwebui_id"
 META_CREATED = "waldur_created"
+# The id of the Open WebUI account the plugin itself created for this person, with
+# their derived password. Only while it is still ``waldur_openwebui_id`` does the
+# plugin hand that password to Waldur: a bound account has a password the plugin
+# never knew.
+META_CHAT_CREATED = "waldur_openwebui_created"
 
 # The LiteLLM role every member is created with. ``internal_user_viewer`` can sign in
 # to the admin UI but cannot create, edit or delete keys there. ``internal_user`` --

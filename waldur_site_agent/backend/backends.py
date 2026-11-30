@@ -216,6 +216,13 @@ class BaseBackend(ABC):
     # result to sync_resource_key_assignees, so the plugin never calls Waldur itself.
     requires_resource_key_assignees: bool = False
 
+    # Capability flag: Set to True for backends that create a person's account at
+    # the backend with a password of their own (a chat account, for instance). When
+    # enabled, every membership sync of a resource asks ``initial_password`` for each
+    # member whose offering user carries none yet and stores the answer in Waldur,
+    # where only that person can reveal it. See ``common.initial_passwords``.
+    issues_initial_passwords: bool = False
+
     # Capability flag: Set to True for backends where every resource federated from a
     # given source project collapses onto one shared backend project (e.g. Waldur-to-
     # Waldur federation). When enabled, membership sync reconciles against the union of
@@ -1467,6 +1474,18 @@ class BaseBackend(ABC):
         from it is not a key of the resource. Default: no-op.
         """
         del waldur_resource, assignments
+
+    def initial_password(self, username: str) -> str | None:
+        """Return the password the backend created ``username``'s account with.
+
+        Called when ``issues_initial_passwords`` is True, for each member of a synced
+        resource whose offering user has no initial password stored in Waldur yet.
+        Answer only for an account the backend itself created with that password: a
+        value Waldur shows the person has to be one that worked when it was set. None
+        for anyone else, which leaves Waldur without one. Default: None.
+        """
+        del username
+        return None
 
     def process_existing_users(self, existing_users: set[str]) -> None:
         """Process existing users on the backend.
