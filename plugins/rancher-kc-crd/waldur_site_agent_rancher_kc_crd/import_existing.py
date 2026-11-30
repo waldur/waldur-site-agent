@@ -1,10 +1,11 @@
 """Import the access that already exists in Rancher and Keycloak into Waldur.
 
-Brownfield onboarding for the rancher-kc-crd plugin. The plugin only
-pushes Waldur's view into ManagedRancherProject CRs; nothing reads the
-role bindings a cluster already has back into Waldur. Run this once per
-offering, before the agent's first sync, so Waldur already holds the
-access the clusters grant today:
+A one-off migration tool for the rancher-kc-crd plugin, separate from the
+agent. The agent only writes role bindings; who holds a role comes from
+Waldur through the Keycloak token, so access granted only in Rancher or
+Keycloak is not carried by it. Run this once per offering, before the
+operator takes over, so Waldur already holds the access the clusters grant
+today:
 
 ``inventory``
     For every Resource of the offering, reads the Rancher cluster named
@@ -16,13 +17,18 @@ access the clusters grant today:
 
 ``apply``
     Maps the inventory onto Waldur: a ResourceProject per Rancher
-    project, named exactly like it so the operator adopts the project
-    instead of creating a second one, and a user role for each binding
-    whose role template ``role_map`` (project scope) or
-    ``cluster_role_map`` (cluster scope) maps back to a Waldur role.
-    Prints the plan; changes Waldur only with ``--execute``.
+    project, named like it, and a user role for each binding whose role
+    template ``role_map`` (project scope) or ``cluster_role_map``
+    (cluster scope) maps back to a Waldur role. Each Rancher project is
+    annotated ``waldur/resource_project_uuid=<ResourceProject UUID>``:
+    the operator adopts a project only when that annotation names the
+    CR's ResourceProject, and creates a second project otherwise.
+    Prints the plan; changes Waldur and Rancher only with ``--execute``.
 
-Nothing is ever written to Rancher or Keycloak. Credentials come from the
+That annotation is the only thing written to Rancher, and nothing is
+written to Keycloak; the Rancher token must therefore be allowed to
+update the projects (admin, or cluster-owner of each cluster, as the
+operator's token is). Credentials come from the
 same environment variables the operator uses (``RANCHER_URL``,
 ``RANCHER_BEARER_TOKEN``, ``KEYCLOAK_URL``, ``KEYCLOAK_REALM``,
 ``KEYCLOAK_USERNAME``, ``KEYCLOAK_PASSWORD``, ...). The Waldur token is
@@ -45,14 +51,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from string import Template
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 import yaml
 
 from waldur_site_agent.common import WALDUR_SITE_AGENT_VERSION, static_token_prefix, structures
-
-from .translator import IdentitySettings, mask_civil_code, resolve_identity_settings
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +67,10 @@ INVENTORY_VERSION = 2
 # put Rancher's own projects under a CR, and deleting that CR deletes them.
 SYSTEM_PROJECT_NAMES = frozenset({"Default", "System"})
 
+#: Annotation by which the operator adopts a Rancher project: it takes over
+#: a project only when this equals the CR's ``spec.resourceProjectUuid``.
+RESOURCE_PROJECT_ANNOTATION = "waldur/resource_project_uuid"
+
 KEYCLOAK_USER_PRINCIPAL = "keycloakoidc_user://"
 KEYCLOAK_GROUP_PRINCIPAL = "keycloakoidc_group://"
 
@@ -72,6 +80,143 @@ WALDUR_PAGE_SIZE = 100
 KEYCLOAK_PAGE_SIZE = 100
 HTTP_NOT_FOUND = 404
 HTTP_UNAUTHORIZED = 401
+
+
+# ---------------------------------------------------------------------
+# Identity: how a Keycloak user is matched to a Waldur user
+# ---------------------------------------------------------------------
+
+IDENTITY_SOURCES = ("username", "uuid", "civil_number")
+USER_LOOKUPS = ("username", "id", "attribute")
+DEFAULT_IDENTITY_TEMPLATE = "${value}"
+
+
+class IdentitySettings(NamedTuple):
+    """How a Keycloak user is matched to a Waldur user."""
+
+    source: str = "username"
+    lookup: str = "username"
+    attribute: str | None = None
+    template: str = DEFAULT_IDENTITY_TEMPLATE
+    lowercase: bool = True
+
+
+LEGACY_USERNAME_IDENTITY = IdentitySettings()
+LEGACY_UUID_IDENTITY = IdentitySettings(source="uuid", lookup="id", lowercase=False)
+
+
+def resolve_identity_settings(backend_settings: dict) -> IdentitySettings:
+    """Turn the ``keycloak_*`` identity settings into effective values.
+
+    These are the member-identity settings of the agent's removed sync
+    mode. The import still needs them to match the Keycloak users behind
+    existing Rancher bindings to Waldur users; they come from the
+    offering's ``backend_settings`` (a pre-migration config) or from the
+    command line (see :func:`identity_from_args`).
+
+    ``keycloak_use_user_id: true`` is the deprecated spelling of
+    ``source=uuid`` + ``lookup=id``. Raises ``ValueError`` on an invalid or
+    contradictory combination: a wrong identifier would silently grant
+    access to nobody, or to the wrong Keycloak user.
+    """
+    use_user_id = bool(backend_settings.get("keycloak_use_user_id"))
+    source = backend_settings.get("keycloak_user_identity_source")
+    lookup = backend_settings.get("keycloak_user_lookup")
+    attribute = backend_settings.get("keycloak_lookup_attribute")
+    template = backend_settings.get("keycloak_user_identity_template")
+    lowercase = backend_settings.get("keycloak_user_identity_lowercase")
+
+    if use_user_id:
+        if source not in (None, "uuid") or lookup not in (None, "id"):
+            msg = (
+                "keycloak_use_user_id is the deprecated form of "
+                "keycloak_user_identity_source=uuid + keycloak_user_lookup=id and "
+                f"conflicts with keycloak_user_identity_source={source!r} / "
+                f"keycloak_user_lookup={lookup!r}; drop keycloak_use_user_id"
+            )
+            raise ValueError(msg)
+        source, lookup = "uuid", "id"
+
+    source = source or "username"
+    lookup = lookup or "username"
+    if source not in IDENTITY_SOURCES:
+        msg = (
+            f"keycloak_user_identity_source must be one of {', '.join(IDENTITY_SOURCES)}; "
+            f"got {source!r}"
+        )
+        raise ValueError(msg)
+    if lookup not in USER_LOOKUPS:
+        msg = f"keycloak_user_lookup must be one of {', '.join(USER_LOOKUPS)}; got {lookup!r}"
+        raise ValueError(msg)
+    # Keycloak user IDs are UUIDs; only a Waldur UUID seeded from the
+    # OIDC sub claim can ever equal one.
+    if lookup == "id" and source != "uuid":
+        msg = (
+            "keycloak_user_lookup=id matches Keycloak user IDs and only works with "
+            f"keycloak_user_identity_source=uuid, not {source!r}"
+        )
+        raise ValueError(msg)
+    if lookup == "attribute":
+        if not attribute:
+            msg = "keycloak_user_lookup=attribute requires keycloak_lookup_attribute"
+            raise ValueError(msg)
+    elif attribute:
+        msg = "keycloak_lookup_attribute is only used with keycloak_user_lookup=attribute"
+        raise ValueError(msg)
+
+    template = template if template is not None else DEFAULT_IDENTITY_TEMPLATE
+    # string.Template.get_identifiers() is 3.11+; probe instead.
+    probe = Template(template)
+    if probe.safe_substitute(value="a") == probe.safe_substitute(value="b"):
+        msg = f"keycloak_user_identity_template must contain ${{value}}; got {template!r}"
+        raise ValueError(msg)
+
+    if lowercase is None:
+        # Keycloak stores usernames lowercased and the operator compares
+        # the spec string with the stored one: a mixed-case value would be
+        # added and removed on every reconcile.
+        lowercase = lookup == "username"
+
+    return IdentitySettings(
+        source=source,
+        lookup=lookup,
+        attribute=attribute if lookup == "attribute" else None,
+        template=template,
+        lowercase=bool(lowercase),
+    )
+
+
+def mask_civil_code(value: str | None) -> str:
+    """Mask a civil code for logs: first 4 and last 2 characters (``ee38…00``)."""
+    if not value:
+        return ""
+    if len(value) <= 6:  # noqa: PLR2004
+        return "…"
+    return f"{value[:4]}…{value[-2:]}"
+
+
+#: Command-line flag (argparse dest) -> the backend setting it overrides.
+_IDENTITY_FLAGS = {
+    "identity_source": "keycloak_user_identity_source",
+    "user_lookup": "keycloak_user_lookup",
+    "lookup_attribute": "keycloak_lookup_attribute",
+    "identity_template": "keycloak_user_identity_template",
+    "identity_lowercase": "keycloak_user_identity_lowercase",
+}
+
+
+def identity_from_args(args: argparse.Namespace, backend_settings: dict) -> IdentitySettings:
+    """Identity settings from the offering, overridden by the command line.
+
+    The agent no longer accepts the ``keycloak_*`` identity settings, so a
+    migrated config has none and the flags supply them.
+    """
+    settings = dict(backend_settings)
+    for dest, key in _IDENTITY_FLAGS.items():
+        value = getattr(args, dest, None)
+        if value is not None:
+            settings[key] = value
+    return resolve_identity_settings(settings)
 
 
 # ---------------------------------------------------------------------
@@ -251,7 +396,11 @@ def waldur_api_root(url: str) -> str:
 
 
 class RancherApi:
-    """Read-only Rancher v3 API access."""
+    """Rancher v3 API access.
+
+    Reads, except for :meth:`annotate_project`, which ``apply --execute``
+    uses to mark a project for adoption by the operator.
+    """
 
     def __init__(self, url: str, token: str, verify: bool = True) -> None:
         """Client for the Rancher management server at ``url``."""
@@ -286,6 +435,23 @@ class RancherApi:
     def cluster_bindings(self, cluster_id: str) -> list[dict]:
         """CRTBs of a cluster."""
         return self._list("/clusterroletemplatebindings", {"clusterId": cluster_id})
+
+    def project(self, project_id: str) -> dict:
+        """One project, by its ``c-…:p-…`` ID."""
+        resp = self.client.get(f"/projects/{project_id}")
+        resp.raise_for_status()
+        return resp.json()
+
+    def annotate_project(self, project_id: str, key: str, value: str) -> None:
+        """Set one annotation on a project, keeping the others.
+
+        Rancher replaces the whole annotation map on update, so the current
+        one is read first and sent back with the new key.
+        """
+        annotations = dict(self.project(project_id).get("annotations") or {})
+        annotations[key] = value
+        resp = self.client.put(f"/projects/{project_id}", json={"annotations": annotations})
+        _raise_with_body(resp)
 
     def user_principal_ids(self, user_id: str) -> list[str]:
         """Principals linked to a Rancher user (local and external)."""
@@ -587,7 +753,7 @@ class InventoryCollector:
         cluster_id = resource["backend_id"]
         projects = self.rancher.projects(cluster_id)
         # Counted over every project: a duplicate outside the filter still
-        # makes adoption by name ambiguous.
+        # makes matching a resource project by name ambiguous.
         name_counts: dict[str, int] = {}
         for project in projects:
             name = project.get("name", "")
@@ -684,9 +850,15 @@ class Importer:
         identity: IdentitySettings,
         execute: bool = False,
         include_system: bool = False,
+        rancher: RancherApi | None = None,
     ) -> None:
-        """Resolve the offering's role UUIDs up front."""
+        """Resolve the offering's role UUIDs up front.
+
+        ``rancher`` reads and sets the adoption annotation on each project;
+        without it the annotation is left alone.
+        """
         self.waldur = waldur
+        self.rancher = rancher
         self.identity = identity
         self.execute = execute
         self.include_system = include_system
@@ -845,20 +1017,23 @@ class Importer:
                 self._record(
                     op="skip",
                     where=where,
-                    reason="several Rancher projects share this name; the operator "
-                    "would adopt an arbitrary one -- rename them first",
+                    reason="several Rancher projects share this name, so a resource "
+                    "project of that name could stand for any of them -- rename them first",
                 )
                 continue
             rp = by_backend_id.get(project["rancher_project_id"]) or by_name.get(project["name"])
             if rp and rp["name"] != project["name"]:
-                # The operator adopts by name: a second ResourceProject would
-                # put two CRs on one Rancher project.
+                # A second ResourceProject would put two CRs on one Rancher
+                # project.
                 self._record(
                     op="skip",
                     where=where,
                     reason=f"already linked to resource project {rp['name']!r}; "
                     "rename one of them so the names match",
                 )
+                continue
+            annotated, conflict = self._adoption_annotation(project, rp, where)
+            if conflict:
                 continue
             limits, dropped = quota_to_limits(project.get("resource_quota") or {})
             if dropped:
@@ -883,6 +1058,8 @@ class Importer:
                     self._record_backend_id(existing_uuid, project, where)
             else:
                 rp_uuid = self._create_project(resource_uuid, project, limits, where)
+            if self.rancher is not None and not annotated:
+                self._annotate(project, rp_uuid, where)
             grants = self._grants(
                 project["bindings"], self.project_roles, "resource_project", where
             )
@@ -893,6 +1070,64 @@ class Importer:
                 cluster["cluster_bindings"], self.cluster_roles, "resource", f"{label} / cluster"
             )
             self._apply_grants(grants, "resource", resource_uuid)
+
+    def _adoption_annotation(
+        self, project: dict, rp: dict | None, where: str
+    ) -> tuple[bool, bool]:
+        """Check the project's adoption annotation: ``(already set, conflict)``.
+
+        The operator adopts a Rancher project only when its
+        ``waldur/resource_project_uuid`` annotation names the CR's
+        ResourceProject; otherwise it creates a second project. A project
+        that already names another ResourceProject belongs to that one, so
+        it is skipped, grants included. The live project is read, not the
+        inventory, as another import may have marked it since.
+        """
+        if self.rancher is None:
+            return False, False
+        try:
+            live = self.rancher.project(project["rancher_project_id"])
+        except httpx.HTTPError as exc:
+            self._record(
+                op="skip", where=where, reason="cannot read the Rancher project", error=str(exc)
+            )
+            return False, True
+        current = (live.get("annotations") or {}).get(RESOURCE_PROJECT_ANNOTATION)
+        if not current:
+            return False, False
+        expected = normalize_uuid(rp["uuid"]) if rp else None
+        if normalize_uuid(current) == expected:
+            self._record(op="exists", where=where, what=f"annotation {RESOURCE_PROJECT_ANNOTATION}")
+            return True, False
+        self._record(
+            op="skip",
+            where=where,
+            reason=f"the Rancher project is already marked for resource project {current} "
+            f"({RESOURCE_PROJECT_ANNOTATION}); "
+            + ("it is not this one" if rp else "none of that name exists here"),
+        )
+        return False, True
+
+    def _annotate(self, project: dict, rp_uuid: str | None, where: str) -> None:
+        """Mark the Rancher project for adoption by the ResourceProject's CR."""
+        action = self._record(
+            op="annotate",
+            where=where,
+            what=f"{RESOURCE_PROJECT_ANNOTATION}="
+            + (rp_uuid or "<uuid of the new resource project>"),
+        )
+        if not self.execute:
+            return
+        if rp_uuid is None:
+            action["error"] = "resource project was not created"
+            return
+        try:
+            self.rancher.annotate_project(  # type: ignore[union-attr]
+                project["rancher_project_id"], RESOURCE_PROJECT_ANNOTATION, rp_uuid
+            )
+            action["done"] = True
+        except httpx.HTTPError as exc:
+            action["error"] = str(exc)
 
     def _create_project(
         self, resource_uuid: str, project: dict, limits: dict, where: str
@@ -1025,7 +1260,7 @@ def _out(line: str = "") -> None:
 def cmd_inventory(args: argparse.Namespace) -> int:
     """Step 1: read clusters, bindings and Keycloak users into a JSON file."""
     offering = load_offering(args.config, args.offering)
-    identity = resolve_identity_settings(offering.get("backend_settings") or {})
+    identity = identity_from_args(args, offering.get("backend_settings") or {})
     waldur = _waldur_client(offering, args.waldur_token)
     rancher_env = _require_env("RANCHER_URL", "RANCHER_BEARER_TOKEN")
     kc_env = _require_env(
@@ -1088,6 +1323,7 @@ def print_plan(actions: list[dict], execute: bool) -> None:
         "create_project": "created" if execute else "create",
         "add_user": "granted" if execute else "grant",
         "set_backend_id": "recorded" if execute else "record",
+        "annotate": "marked" if execute else "mark",
         "exists": "exists",
         "skip": "skip",
         "warn": "WARN",
@@ -1126,7 +1362,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     """Step 2: create ResourceProjects and user roles in Waldur from an inventory."""
     offering = load_offering(args.config, args.offering)
     settings = offering.get("backend_settings") or {}
-    identity = resolve_identity_settings(settings)
+    identity = identity_from_args(args, settings)
     inventory = json.loads(Path(args.inventory).read_text())
     if inventory.get("version") != INVENTORY_VERSION:
         raise SystemExit(f"Unsupported inventory version {inventory.get('version')}")
@@ -1140,6 +1376,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             f" but the config now says {identity.source!r}; re-run inventory"
         )
         raise SystemExit(msg)
+    rancher_env = _require_env("RANCHER_URL", "RANCHER_BEARER_TOKEN")
     importer = Importer(
         _waldur_client(offering, args.waldur_token),
         offering_uuid,
@@ -1148,6 +1385,11 @@ def cmd_apply(args: argparse.Namespace) -> int:
         identity,
         execute=args.execute,
         include_system=args.include_system,
+        rancher=RancherApi(
+            rancher_env["RANCHER_URL"],
+            rancher_env["RANCHER_BEARER_TOKEN"],
+            verify=_env_flag("RANCHER_VERIFY_SSL"),
+        ),
     )
     for cluster in inventory["clusters"]:
         if not resource_matches(
@@ -1196,6 +1438,23 @@ def build_parser() -> argparse.ArgumentParser:
             "skips cluster-scope bindings",
         )
         p.add_argument("--waldur-token", help="Waldur staff API token (default: WALDUR_API_TOKEN)")
+        ident = p.add_argument_group(
+            "identity",
+            "how a Keycloak user is matched to a Waldur user; default: the offering's "
+            "keycloak_* settings, else the Keycloak username is the Waldur username",
+        )
+        ident.add_argument("--identity-source", choices=IDENTITY_SOURCES)
+        ident.add_argument("--user-lookup", choices=USER_LOOKUPS)
+        ident.add_argument(
+            "--lookup-attribute", help="Keycloak user attribute (--user-lookup attribute)"
+        )
+        ident.add_argument("--identity-template", help="e.g. 'EE${value}' (default '${value}')")
+        ident.add_argument(
+            "--identity-lowercase",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="lowercase the identifier (default: only for username lookup)",
+        )
 
     inv = sub.add_parser("inventory", help="read clusters, bindings and Keycloak users")
     common(inv)

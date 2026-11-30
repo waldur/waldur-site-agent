@@ -1,11 +1,16 @@
-"""Translate Waldur (Resource, ResourceProject, [UserRole]) into a ManagedRancherProject CR spec.
+"""Translate a Waldur (Resource, ResourceProject) into a ManagedRancherProject CR.
 
 Pure functions only — no I/O. The backend module wires this into the
 Kubernetes client and the Waldur API client.
+
+The CR names no members. Access comes from the Keycloak token: a protocol
+mapper asks Waldur at login which roles the user holds and writes the
+matching group names into the token, rendered from the same templates as
+here. The CR only makes Rancher bind each of those groups to its role.
 """
 
 from string import Template
-from typing import Any, NamedTuple
+from typing import Any
 
 CRD_API_VERSION = "waldur.io/v1alpha1"
 CRD_KIND = "ManagedRancherProject"
@@ -47,208 +52,8 @@ def cr_name(resource_slug: str, resource_project_uuid: str) -> str:
     return name
 
 
-# ---------------------------------------------------------------------
-# Member identity: which Waldur field becomes ``userIdentifier`` and how
-# the operator looks it up in the Rancher Keycloak.
-# ---------------------------------------------------------------------
-
-IDENTITY_SOURCES = ("username", "uuid", "civil_number")
-USER_LOOKUPS = ("username", "id", "attribute")
-DEFAULT_IDENTITY_TEMPLATE = "${value}"
-
-# The user-role dict key each identity source reads (see
-# backend._user_role_to_dict).
-_SOURCE_FIELDS = {
-    "username": "user_username",
-    "uuid": "user_uuid",
-    "civil_number": "user_civil_number",
-}
-
-
-class IdentitySettings(NamedTuple):
-    """Effective member-identity settings, resolved once per backend."""
-
-    source: str = "username"
-    lookup: str = "username"
-    attribute: str | None = None
-    template: str = DEFAULT_IDENTITY_TEMPLATE
-    lowercase: bool = True
-    # Keycloak alias of the identity provider Waldur and the Rancher
-    # Keycloak share; set, members carry ``federatedIdentity`` so the
-    # operator can pre-create users who have never logged in to Rancher.
-    identity_provider: str | None = None
-
-    @property
-    def report_key(self) -> str:
-        """Field identifying a user in the membership sync report.
-
-        ``username`` only in username-source mode; otherwise the Waldur
-        user UUID -- a civil code must never be sent back to Waldur.
-        """
-        return "username" if self.source == "username" else "user_uuid"
-
-
-LEGACY_USERNAME_IDENTITY = IdentitySettings()
-LEGACY_UUID_IDENTITY = IdentitySettings(source="uuid", lookup="id", lowercase=False)
-
-
-def resolve_identity_settings(backend_settings: dict) -> IdentitySettings:
-    """Turn the ``keycloak_*`` member-identity settings into effective values.
-
-    ``keycloak_use_user_id: true`` is the deprecated spelling of
-    ``source=uuid`` + ``lookup=id``. Raises ``ValueError`` on an invalid or
-    contradictory combination: a wrong identifier would silently grant
-    access to nobody, or to the wrong Keycloak user.
-    """
-    use_user_id = bool(backend_settings.get("keycloak_use_user_id"))
-    source = backend_settings.get("keycloak_user_identity_source")
-    lookup = backend_settings.get("keycloak_user_lookup")
-    attribute = backend_settings.get("keycloak_lookup_attribute")
-    template = backend_settings.get("keycloak_user_identity_template")
-    lowercase = backend_settings.get("keycloak_user_identity_lowercase")
-    identity_provider = backend_settings.get("keycloak_identity_provider")
-
-    if use_user_id:
-        if source not in (None, "uuid") or lookup not in (None, "id"):
-            msg = (
-                "keycloak_use_user_id is the deprecated form of "
-                "keycloak_user_identity_source=uuid + keycloak_user_lookup=id and "
-                f"conflicts with keycloak_user_identity_source={source!r} / "
-                f"keycloak_user_lookup={lookup!r}; drop keycloak_use_user_id"
-            )
-            raise ValueError(msg)
-        source, lookup = "uuid", "id"
-
-    source = source or "username"
-    lookup = lookup or "username"
-    if source not in IDENTITY_SOURCES:
-        msg = (
-            f"keycloak_user_identity_source must be one of {', '.join(IDENTITY_SOURCES)}; "
-            f"got {source!r}"
-        )
-        raise ValueError(msg)
-    if lookup not in USER_LOOKUPS:
-        msg = f"keycloak_user_lookup must be one of {', '.join(USER_LOOKUPS)}; got {lookup!r}"
-        raise ValueError(msg)
-    # Keycloak user IDs are UUIDs; only a Waldur UUID seeded from the
-    # OIDC sub claim can ever equal one.
-    if lookup == "id" and source != "uuid":
-        msg = (
-            "keycloak_user_lookup=id matches Keycloak user IDs and only works with "
-            f"keycloak_user_identity_source=uuid, not {source!r}"
-        )
-        raise ValueError(msg)
-    if lookup == "attribute":
-        if not attribute:
-            msg = "keycloak_user_lookup=attribute requires keycloak_lookup_attribute"
-            raise ValueError(msg)
-    elif attribute:
-        msg = "keycloak_lookup_attribute is only used with keycloak_user_lookup=attribute"
-        raise ValueError(msg)
-
-    template = template if template is not None else DEFAULT_IDENTITY_TEMPLATE
-    # string.Template.get_identifiers() is 3.11+; probe instead.
-    probe = Template(template)
-    if probe.safe_substitute(value="a") == probe.safe_substitute(value="b"):
-        msg = f"keycloak_user_identity_template must contain ${{value}}; got {template!r}"
-        raise ValueError(msg)
-
-    if lowercase is None:
-        # Keycloak stores usernames lowercased and the operator compares
-        # the spec string with the stored one: a mixed-case value would be
-        # added and removed on every reconcile.
-        lowercase = lookup == "username"
-
-    if identity_provider:
-        # The operator creates the user under userIdentifier as username,
-        # so only username lookup can find that user again, and only a
-        # lowercased one (Keycloak lowercases usernames on create).
-        if lookup != "username":
-            msg = (
-                "keycloak_identity_provider works with keycloak_user_lookup=username only, "
-                f"not {lookup!r}"
-            )
-            raise ValueError(msg)
-        if not lowercase:
-            msg = (
-                "keycloak_identity_provider needs a lowercased member identifier; "
-                "drop keycloak_user_identity_lowercase: false"
-            )
-            raise ValueError(msg)
-        # The provider link holds the person's id at the upstream provider;
-        # a Waldur UUID is never that.
-        if source == "uuid":
-            msg = (
-                "keycloak_identity_provider links members by their id at the identity "
-                "provider; use keycloak_user_identity_source civil_number or username, not uuid"
-            )
-            raise ValueError(msg)
-
-    return IdentitySettings(
-        source=source,
-        lookup=lookup,
-        attribute=attribute if lookup == "attribute" else None,
-        template=template,
-        lowercase=bool(lowercase),
-        identity_provider=identity_provider or None,
-    )
-
-
-def _templated_identifier(user_role: dict, identity: IdentitySettings) -> str | None:
-    """Source field rendered through the template, case untouched."""
-    value = user_role.get(_SOURCE_FIELDS[identity.source])
-    if not value:
-        return None
-    return Template(identity.template).safe_substitute(value=value)
-
-
-def member_identifier(user_role: dict, identity: IdentitySettings) -> str | None:
-    """Compute a member's ``userIdentifier``: source field -> template -> lowercase.
-
-    Returns ``None`` when the user has no value for the source field.
-    """
-    ident = _templated_identifier(user_role, identity)
-    if ident is None:
-        return None
-    return ident.lower() if identity.lowercase else ident
-
-
-def build_member(user_role: dict, identity: IdentitySettings) -> dict | None:
-    """CR member entry for a user role, or ``None`` when it has no identifier.
-
-    ``lookupAttribute`` is emitted only for attribute lookup, and
-    ``federatedIdentity`` only with ``keycloak_identity_provider``:
-    operators and CRDs that predate a field reject it. ``firstName`` and
-    ``lastName`` ride along with ``federatedIdentity``: the operator uses
-    them only for a user it creates for that member.
-    """
-    ident = member_identifier(user_role, identity)
-    if not ident:
-        return None
-    member: dict[str, Any] = {"userIdentifier": ident, "lookupByID": identity.lookup == "id"}
-    if identity.lookup == "attribute":
-        member["lookupAttribute"] = identity.attribute
-    if identity.identity_provider:
-        # The provider link is case-sensitive and keeps the id as the
-        # provider sends it (``EE38001010000``), unlike the lowercased
-        # username, so it is taken before lowercasing.
-        member["federatedIdentity"] = {
-            "provider": identity.identity_provider,
-            "userId": _templated_identifier(user_role, identity),
-        }
-        for field, key in (("user_first_name", "firstName"), ("user_last_name", "lastName")):
-            if user_role.get(field):
-                member[key] = user_role[field]
-    return member
-
-
-def mask_civil_code(value: str | None) -> str:
-    """Mask a civil code for logs: first 4 and last 2 characters (``ee38…00``)."""
-    if not value:
-        return ""
-    if len(value) <= 6:  # noqa: PLR2004
-        return "…"
-    return f"{value[:4]}…{value[-2:]}"
+DEFAULT_GROUP_NAME_TEMPLATE = "c_${cluster_id}_${rp_uuid}_${role_name}"
+DEFAULT_CLUSTER_GROUP_NAME_TEMPLATE = "c_${cluster_id}_${resource_uuid}_cluster_${role_name}"
 
 
 def render_group_name(
@@ -256,6 +61,7 @@ def render_group_name(
     *,
     cluster_id: str,
     role_name: str,
+    resource_uuid: str = "",
     rp_uuid: str = "",
     rp_uuid_short: str = "",
     project_name: str = "",
@@ -265,16 +71,21 @@ def render_group_name(
 ) -> str:
     """Render a Keycloak group name template.
 
+    The Keycloak mapper renders the same templates when it builds the
+    token, so a template here must match the mapper's, or the binding
+    names a group nobody's token carries.
+
     Supports the following template variables:
 
     Identifiers (stable, immutable):
 
     - ``${cluster_id}`` — Rancher cluster ID (e.g. ``c-m-glwxdksp``).
+    - ``${resource_uuid}`` — Waldur Resource UUID, 32-char hex. Part of
+      the default cluster template, so two resources that share a
+      ``backend_id`` (cluster) do not share cluster groups.
     - ``${rp_uuid}``   — Waldur ResourceProject UUID, full 32-char hex.
     - ``${rp_uuid_short}`` — first 8 hex chars of ``rp_uuid``. Same
-      convention as :func:`cr_name`; ~4 billion combinations is more
-      than enough within a ``(cluster, role)`` tuple, where the
-      relevant collision domain is at most a few dozen RPs.
+      convention as :func:`cr_name`.
     - ``${role_name}`` — Waldur role name (pre-mapping).
 
     Human-readable Waldur-side identifiers (stable but mutable -- can
@@ -284,42 +95,20 @@ def render_group_name(
     - ``${customer_slug}`` — Waldur Customer slug (organization).
     - ``${project_slug}``  — Waldur Project slug (the parent project
       that owns the Resource, NOT the ResourceProject which has no slug).
-    - ``${resource_slug}`` — Waldur Resource slug (1:1 with the
-      Rancher cluster, so equivalent to ``cluster_id`` semantically
-      but human-readable instead of opaque).
+    - ``${resource_slug}`` — Waldur Resource slug.
     - ``${project_name}`` — human-readable project name (may contain
       spaces; not URL-safe; included for legacy templates).
 
-    The default template (set in :func:`build_cr_spec`) includes
-    ``${rp_uuid}`` so each (cluster x project x role) triple gets its
-    OWN group. Without ``${rp_uuid}`` (or an equivalent per-project
-    discriminator like ``${rp_uuid_short}``), N CRs sharing a
-    (cluster, role) pair would all reference the same Keycloak group,
-    and:
-
-    - the operator's per-CR member-sync would thrash that group as it
-      processed each CR in turn, AND
-    - because Rancher binds the SAME group to N project PRTBs,
-      granting a user role on project A would also grant the same
-      role on B, C, … — collapsing per-project access into per-cluster.
-
-    Custom templates that omit a per-project token are technically
-    accepted (the renderer just substitutes whatever variables it
-    knows), but the resulting CRs will collide as above. Stick with
-    the default unless you have a strong reason.
-
-    A recommended human-readable opt-in template that still keeps
-    per-RP uniqueness:
-
-        c_${cluster_id}_${customer_slug}_${project_slug}_${rp_uuid_short}_${role_name}
-
-    Switching templates after deployment leaves the previously-named
-    Keycloak groups orphaned (the operator adopts groups by name and
-    never renames or deletes adopted groups); plan accordingly.
+    The default project template includes ``${rp_uuid}`` so each
+    (cluster x project x role) triple gets its OWN group. Without a
+    per-project discriminator, N CRs sharing a (cluster, role) pair would
+    bind the same group, and holding a role on project A would grant it
+    on B, C, … too.
     """
     rendered = Template(template).safe_substitute(
         cluster_id=cluster_id,
         role_name=role_name,
+        resource_uuid=resource_uuid,
         rp_uuid=rp_uuid,
         rp_uuid_short=rp_uuid_short,
         project_name=project_name,
@@ -341,110 +130,35 @@ def render_group_name(
 
 
 def build_role_bindings(
-    user_roles: list[dict],
     *,
-    cluster_id: str,
-    group_name_template: str,
     role_map: dict[str, str],
-    keycloak_use_user_id: bool = False,
-    identity: IdentitySettings | None = None,
-    rp_uuid: str = "",
-    rp_uuid_short: str = "",
-    project_name: str = "",
-    customer_slug: str = "",
-    project_slug: str = "",
-    resource_slug: str = "",
-    include_empty: bool = False,
-    group_roles: dict[str, str] | None = None,
+    group_name_template: str,
+    **template_vars: str,
 ) -> list[dict]:
-    """Group UserRoles by role name and emit one roleBinding per group.
+    """One binding per ``role_map`` entry, sorted by Waldur role name.
 
-    With ``include_empty`` every role in ``role_map`` gets a binding, with
-    no members when nobody holds it, so its group exists for a Keycloak
-    admin to add people to. ``group_roles``, when given, is filled with
-    group name -> Waldur role name for each emitted binding.
-
-    ``user_roles`` is a list of dicts shaped like the Waldur
-    ``marketplace_provider_resources_team_list`` response — each entry
-    must have ``role_name`` and a user identifier (``user_uuid`` or
-    ``user_username``).
-
-    Roles that aren't present in ``role_map`` are skipped with no error
-    — the operator can't bind them anyway. Caller may log this.
-
-    ``rp_uuid`` and ``project_name`` are passed through to the group
-    name template so the rendered group name can be unique per RP
-    (recommended -- see :func:`render_group_name` docstring).
-
-    Default identifier is the Waldur username, matched against the
-    Keycloak username. The UUID path (``keycloak_use_user_id=True``) is
-    kept as an opt-in for the niche case where Waldur's user UUID was
-    seeded from the Keycloak OIDC ``sub`` claim AND the deployment
-    really wants UUID-keyed group membership; for self-hosted Waldur
-    where users were created locally, the default username path is the
-    only thing that works because the Waldur UUID is unrelated to any
-    Keycloak identity.
-
-    ``identity`` (see :func:`resolve_identity_settings`) supersedes
-    ``keycloak_use_user_id`` and selects the identity source, Keycloak
-    lookup mode, template and lowercasing; members without a value for
-    the source field are skipped.
+    ``template_vars`` are passed to :func:`render_group_name`
+    (``cluster_id`` is required). Bindings carry no members: who is in a
+    group is decided by the Keycloak token.
     """
-    if identity is None:
-        identity = LEGACY_UUID_IDENTITY if keycloak_use_user_id else LEGACY_USERNAME_IDENTITY
-    by_role: dict[str, list[dict]] = {}
-    for ur in user_roles:
-        role = ur.get("role_name")
-        if not role or role not in role_map:
-            continue
-        by_role.setdefault(role, []).append(ur)
-
-    bindings: list[dict] = []
-    for role_name in sorted(set(role_map) if include_empty else by_role):
-        members = [
-            member for ur in by_role.get(role_name, []) if (member := build_member(ur, identity))
-        ]
-        if not members and not include_empty:
-            continue
-        group_name = render_group_name(
-            group_name_template,
-            cluster_id=cluster_id,
-            role_name=role_name,
-            rp_uuid=rp_uuid,
-            rp_uuid_short=rp_uuid_short,
-            project_name=project_name,
-            customer_slug=customer_slug,
-            project_slug=project_slug,
-            resource_slug=resource_slug,
-        )
-        if group_roles is not None:
-            group_roles[group_name] = role_name
-        bindings.append(
-            {
-                "groupName": group_name,
-                "rancherRole": role_map[role_name],
-                "members": members,
-            },
-        )
-    return bindings
+    return [
+        {
+            "groupName": render_group_name(
+                group_name_template, role_name=role_name, **template_vars
+            ),
+            "rancherRole": role_map[role_name],
+        }
+        for role_name in sorted(role_map)
+    ]
 
 
 def build_cr_spec(
     *,
     resource: dict,
     resource_project: dict,
-    user_roles: list[dict],
     backend_settings: dict,
-    cluster_user_roles: list[dict] | None = None,
-    identity: IdentitySettings | None = None,
-    include_empty_roles: bool = False,
-    group_roles: dict[str, str] | None = None,
-    cluster_group_roles: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the full CR body (apiVersion + kind + metadata + spec).
-
-    ``include_empty_roles`` and the two ``*group_roles`` maps are passed to
-    :func:`build_role_bindings` for the project and cluster bindings.
 
     Caller is responsible for setting metadata.namespace from config
     when invoking the K8s API.
@@ -455,19 +169,11 @@ def build_cr_spec(
     bug (the offering owner forgot to set the cluster); raise
     KeyError rather than silently emitting an invalid CR.
 
-    ``cluster_user_roles`` are the Resource-scope user roles (from
-    ``marketplace_provider_resources_list_users_list``). When provided
-    *and* ``backend_settings["cluster_role_map"]`` is non-empty, the
-    CR carries a ``spec.cluster.keycloak.roleBindings`` block that
-    drives operator-side CRTBs. Without either, the cluster section
-    is omitted -- old operators (pre-0.4.0) reject any unknown spec
-    field, so emitting an empty placeholder block would break them.
-
-    ``identity`` is the backend's resolved member identity; when omitted
-    it is resolved from ``backend_settings``.
+    ``spec.cluster.keycloak.roleBindings`` is emitted only when
+    ``cluster_role_map`` is configured, and then always, even when it
+    is empty: the operator reads the desired set from spec to decide
+    which cluster bindings to delete.
     """
-    if identity is None:
-        identity = resolve_identity_settings(backend_settings)
     cluster_id = resource.get("backend_id")
     if not cluster_id:
         msg = (
@@ -479,35 +185,16 @@ def build_cr_spec(
         raise KeyError(msg)
 
     rp_uuid = resource_project.get("uuid", "")
-    # Same 8-char convention as cr_name (4B combos, collision-free in
-    # practice within a (cluster, role) tuple). Lets opt-in templates
-    # like c_${cluster_id}_${customer_slug}_${project_slug}_${rp_uuid_short}_${role_name}
-    # stay short while remaining unique per RP.
-    rp_uuid_short = rp_uuid.replace("-", "")[:8]
-    project_name = resource_project.get("name", "")
-
-    # Slugs from the Resource (not the ResourceProject -- RPs have no
-    # slug). project_slug here means the Waldur PARENT project that
-    # owns the resource, not the ResourceProject inside it.
-    customer_slug = resource.get("customer_slug", "") or ""
-    project_slug = resource.get("project_slug", "") or ""
-    resource_slug = resource.get("slug", "") or ""
-
-    parent_group = render_group_name(
-        backend_settings.get("parent_group_name", "c_${cluster_id}"),
-        cluster_id=cluster_id,
-        role_name="",
-        customer_slug=customer_slug,
-        project_slug=project_slug,
-        resource_slug=resource_slug,
-    )
-    # Default child template includes ${rp_uuid} so each (cluster x
-    # project x role) gets its own Keycloak group -- see
-    # render_group_name docstring for why.
-    group_template = backend_settings.get(
-        "group_name_template", "c_${cluster_id}_${rp_uuid}_${role_name}"
-    )
-    role_map = backend_settings.get("role_map", {})
+    template_vars = {
+        "cluster_id": cluster_id,
+        "resource_uuid": (resource.get("uuid") or "").replace("-", ""),
+        # Slugs from the Resource (not the ResourceProject -- RPs have no
+        # slug). project_slug here means the Waldur PARENT project that
+        # owns the resource, not the ResourceProject inside it.
+        "customer_slug": resource.get("customer_slug", "") or "",
+        "project_slug": resource.get("project_slug", "") or "",
+        "resource_slug": resource.get("slug", "") or "",
+    }
 
     # cr_name is reused as the CR's metadata.name so the
     # (resource, resource-project) identity is encoded in one stable
@@ -522,63 +209,35 @@ def build_cr_spec(
         "clusterId": cluster_id,
         "projectName": resource_project["name"],
         "resourceUuid": resource["uuid"],
+        # The operator adopts a Rancher project only when its
+        # waldur/resource_project_uuid annotation equals this UUID.
         "resourceProjectUuid": rp_uuid,
         "keycloak": {
-            "enabled": True,
-            "parentGroupName": parent_group,
             "roleBindings": build_role_bindings(
-                user_roles,
-                cluster_id=cluster_id,
-                group_name_template=group_template,
-                role_map=role_map,
-                identity=identity,
+                role_map=backend_settings.get("role_map") or {},
+                group_name_template=backend_settings.get("group_name_template")
+                or DEFAULT_GROUP_NAME_TEMPLATE,
                 rp_uuid=rp_uuid,
-                rp_uuid_short=rp_uuid_short,
-                project_name=project_name,
-                customer_slug=customer_slug,
-                project_slug=project_slug,
-                resource_slug=resource_slug,
-                include_empty=include_empty_roles,
-                group_roles=group_roles,
+                rp_uuid_short=rp_uuid.replace("-", "")[:8],
+                project_name=resource_project.get("name", ""),
+                **template_vars,
             ),
         },
     }
 
     cluster_role_map = backend_settings.get("cluster_role_map") or {}
-    if cluster_role_map and cluster_user_roles is not None:
-        # Cluster-scope groups have NO per-RP discriminator -- one group
-        # per (cluster, role) is the desired sharing model, since the
-        # operator de-duplicates the underlying CRTB by (clusterId,
-        # principal, role). The literal "cluster" segment guards
-        # against collisions with the project-scope template, which
-        # always contains an rp_uuid hex prefix.
-        cluster_group_template = backend_settings.get(
-            "cluster_group_name_template", "c_${cluster_id}_cluster_${role_name}"
-        )
-        cluster_bindings = build_role_bindings(
-            cluster_user_roles,
-            cluster_id=cluster_id,
-            group_name_template=cluster_group_template,
-            role_map=cluster_role_map,
-            identity=identity,
-            rp_uuid="",
-            rp_uuid_short="",
-            project_name="",
-            customer_slug=customer_slug,
-            project_slug=project_slug,
-            resource_slug=resource_slug,
-            include_empty=include_empty_roles,
-            group_roles=cluster_group_roles,
-        )
-        # Always emit the spec.cluster block when cluster_role_map is
-        # configured -- even with an empty roleBindings list. The
-        # operator's _gc_orphan_cluster_bindings reads the desired
-        # set from spec to decide what to delete, so an empty list is
-        # the explicit "no cluster bindings desired" signal it needs.
+    if cluster_role_map:
+        # Cluster-scope groups have no per-RP discriminator: one group per
+        # (resource, role), shared by every CR of the resource. The literal
+        # "cluster" segment keeps them apart from the project groups.
         spec["cluster"] = {
             "keycloak": {
-                "enabled": True,
-                "roleBindings": cluster_bindings,
+                "roleBindings": build_role_bindings(
+                    role_map=cluster_role_map,
+                    group_name_template=backend_settings.get("cluster_group_name_template")
+                    or DEFAULT_CLUSTER_GROUP_NAME_TEMPLATE,
+                    **template_vars,
+                ),
             },
         }
 
@@ -593,10 +252,10 @@ def build_cr_spec(
     # The operator writes these to the Rancher project's
     # waldur/organization and waldur/project_slug annotations; without
     # them it stores "" and "unknown".
-    if customer_slug:
-        spec["organization"] = customer_slug
-    if project_slug:
-        spec["projectSlug"] = project_slug
+    if template_vars["customer_slug"]:
+        spec["organization"] = template_vars["customer_slug"]
+    if template_vars["project_slug"]:
+        spec["projectSlug"] = template_vars["project_slug"]
 
     return {
         "apiVersion": CRD_API_VERSION,
@@ -635,52 +294,3 @@ def _build_resource_quotas(limits: dict[str, Any]) -> dict | None:
     if not out:
         return None
     return out
-
-
-def keep_emptied_bindings(body: dict, current_cr: dict | None) -> None:
-    """Keep, with no members, the bindings whose last member Waldur removed.
-
-    A role nobody holds has no binding, and the operator manages only the
-    groups its spec names: without this, the last holder of a role stayed
-    in its Keycloak group, and kept the access its Rancher binding grants,
-    after Waldur removed them. The same goes for a group a renamed
-    template or an unmapped role leaves behind.
-
-    A kept binding is let go once the operator reports its group empty
-    (no members, none kept as added in Keycloak); until then it is kept
-    on every cycle, since the current CR carries it.
-    """
-    if not current_cr:
-        return
-    current_spec = current_cr.get("spec") or {}
-    current_status = current_cr.get("status") or {}
-    for path, status_key in (
-        (("keycloak",), "keycloakRoleBindings"),
-        (("cluster", "keycloak"), "clusterKeycloakRoleBindings"),
-    ):
-        current = current_spec
-        new = body["spec"]
-        for key in path:
-            current = (current or {}).get(key) or {}
-            new = (new or {}).get(key)
-        if new is None:
-            continue
-        # Empty, or a group the operator never created (it cannot hold
-        # anyone, and keeping its binding would keep a rejected role's error).
-        emptied = {
-            rb.get("groupName")
-            for rb in current_status.get(status_key) or []
-            if not rb.get("keycloakGroupId")
-            or (not rb.get("memberCount") and not rb.get("externalMembers"))
-        }
-        present = {rb["groupName"] for rb in new.get("roleBindings") or []}
-        for rb in current.get("roleBindings") or []:
-            name = rb.get("groupName")
-            if not name or name in present or not rb.get("rancherRole"):
-                continue
-            if not rb.get("members") and name in emptied:
-                continue
-            new.setdefault("roleBindings", []).append(
-                {"groupName": name, "rancherRole": rb["rancherRole"], "members": []}
-            )
-            present.add(name)

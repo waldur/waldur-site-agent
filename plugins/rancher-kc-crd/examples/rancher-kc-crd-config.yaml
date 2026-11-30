@@ -1,255 +1,78 @@
 # Example: rancher-kc-crd plugin (membership-sync only, CRD-driven)
 #
-# This plugin writes ManagedRancherProject CRDs to a Kubernetes cluster
-# running rancher-keycloak-operator; the operator does the actual
-# Rancher project + Keycloak group work.
+# This plugin writes ManagedRancherProject CRs to a Kubernetes cluster
+# running rancher-keycloak-operator with MEMBERSHIP_MODE=token; the
+# operator creates the Rancher projects and role bindings.
 #
-# Operator version: 0.3.1+ covers everything up to and including the
-# project-scope role bindings. This file also configures the
-# cluster-scope bindings (`cluster_role_map` further down), which need
-# 0.4.0+ -- drop that section if you are on 0.3.x, since an older
-# operator ignores it silently rather than complaining.
+# Rancher access comes from a Keycloak protocol mapper that asks Waldur at
+# login which roles the user holds and writes the group names into the
+# token. The agent syncs no members: it writes one CR per Waldur
+# ResourceProject with the Rancher project, quotas and one binding per
+# mapped role. See "How access works" in ../README.md.
+#
+# Group names the mapper must render (the defaults below):
+#   project scope: c_${cluster_id}_${rp_uuid}_${role_name}
+#   cluster scope: c_${cluster_id}_${resource_uuid}_cluster_${role_name}
+# rp_uuid and resource_uuid are 32 hex characters.
 #
 # Each Waldur Resource is 1:1 with a Rancher downstream cluster -- the
-# plugin reads the cluster ID from `resource.backend_id` at CR-build
-# time. One offering can therefore hold N Resources targeting N
-# different clusters. There is no offering-level cluster_id setting:
-# if a resource's backend_id is empty, CR build raises a clear error
-# rather than silently emitting an invalid CR.
+# plugin reads the cluster ID from `resource.backend_id`. There is no
+# offering-level cluster_id setting.
+#
+# Run:
+#   cd waldur-site-agent
+#   uv sync --all-packages
+#   uv run waldur_site_agent --mode membership_sync \
+#       --config-file plugins/rancher-kc-crd/examples/rancher-kc-crd-config.yaml
+#
+# The agent loads this file with yaml.safe_load: no ${ENV} interpolation.
+# Replace the placeholders literally (and chmod 600 the file).
 
 offerings:
-  - name: "rancher-kc-crd-aio"
+  - name: "Rancher"
 
-    # Waldur API
     waldur_api_url: "https://waldur.example.com/api/"
     waldur_api_token: "your-waldur-api-token"
-    waldur_offering_uuid: "offering-uuid-of-the-rancher-service"
+    waldur_offering_uuid: "00000000000000000000000000000000"
 
-    # Backend wiring — note this plugin is ONLY a membership_sync_backend.
-    # Order processing and reporting still need other backends (or none).
+    # Membership sync only: the Rancher clusters and the Waldur resources
+    # that point at them (backend_id = cluster ID) exist already.
     backend_type: "rancher-kc-crd"
     membership_sync_backend: "rancher-kc-crd"
 
     backend_settings:
-      # ── Required ──────────────────────────────────────────────────
-
-      # Waldur SDK access (used by pull_resource to fetch
-      # ResourceProjects + UserRoles for the resources sold by this
-      # offering). Without these, pull_resource is a no-op and the
-      # backend can only be exercised from external callers
-      # (apply_resource_project) — useful for tests, not production.
-      # NB: the agent loads this file with a plain yaml.safe_load -- there
-      # is no ${ENV_VAR} interpolation anywhere in the config path. Write
-      # the token literally here (and chmod 600 the file), or template the
-      # file out of your config management / a Kubernetes Secret before
-      # the agent reads it. A "${WALDUR_API_TOKEN}" written here is sent
-      # to Waldur verbatim as the token and simply 401s.
+      # Read access to the offering's resources and ResourceProjects.
+      # Without these, pull_resource is a no-op.
       waldur_api_url: "https://waldur.example.com/api/"
       waldur_api_token: "your-waldur-api-token"
       waldur_verify_ssl: true
 
-      # Namespace where ManagedRancherProject CRs are created. The
-      # operator must be watching this same namespace.
+      # Namespace the operator watches.
       namespace: "waldur-system"
 
-      # Map Waldur offering role names → Rancher role template IDs.
-      # Roles not listed here are skipped (operator can't bind them).
-      role_map:
-        project_member: "project-member"
-        project_admin: "project-owner"
-        create_ns: "create-ns"
-
-      # ── Optional: Kubernetes connection ──────────────────────────
-
-      # Either point at a kubeconfig file...
+      # Cluster running rancher-keycloak-operator; omit kubeconfig_path to
+      # use in-cluster service-account credentials.
       kubeconfig_path: "~/.kube/config"
-      context: "aio-rancher"
-      # ...or omit kubeconfig_path and rely on in-cluster service-account
-      # credentials when the agent is itself running in the operator's
-      # cluster.
+      context: "your-kube-context"
 
-      # ── Optional: Keycloak group naming ──────────────────────────
+      # Every entry becomes a binding on every CR, whoever holds the role.
+      # See "Rancher roles" in ../README.md: no mapped role may let its
+      # holder grant access inside Rancher, so project-owner and
+      # cluster-owner are replaced by the operator's role templates.
+      role_map:
+        project_admin: "waldur-project-admin"
+        project_member: "project-member"
 
-      # The operator creates a TWO-LEVEL Keycloak group hierarchy per CR:
-      #
-      #   parent_group_name (one per cluster, organisational container)
-      #     └── group_name_template-rendered child group (the one actually
-      #         bound to the Rancher project's PRTB and where users are
-      #         added)
-      #
-      # Concrete example with the defaults below, for cluster "c-m-abc12345"
-      # and ResourceProject UUID "8706dd1a..." with role "project_member":
-      #
-      #   c_c-m-abc12345              <- parent group (cluster container)
-      #     └── c_c-m-abc12345_8706dd1a_project_member  <- child group
-      #
-      # The child group's Keycloak ID is what gets passed to Rancher in
-      # the projectroletemplatebinding (PRTB), which is how OIDC users
-      # actually gain access to the Rancher project. Adding a user to the
-      # child group = granting them that role on that project, and only
-      # that project (because the group is per-project, not shared).
-      #
-      # Template variables understood by BOTH fields:
-      #
-      #   Stable identifiers (immutable):
-      #     ${cluster_id}      Rancher cluster ID (resource.backend_id)
-      #     ${role_name}       Waldur role name (pre-mapping)
-      #     ${rp_uuid}         ResourceProject UUID, full 32-char hex
-      #     ${rp_uuid_short}   First 8 hex chars of ${rp_uuid} -- ~4B
-      #                        combos, collision-free in practice within
-      #                        a (cluster, role) tuple. Use this for
-      #                        readable templates that still need a per-RP
-      #                        discriminator.
-      #
-      #   Human-readable (mutable -- renaming the entity in Waldur creates
-      #   a new Keycloak group and orphans the old one):
-      #     ${customer_slug}   Waldur Customer (organization) slug
-      #     ${project_slug}    Waldur Project slug (the parent project that
-      #                        owns the Resource, NOT the ResourceProject)
-      #     ${resource_slug}   Waldur Resource slug (1:1 with cluster)
-      #     ${project_name}    Human-readable project name (may have spaces)
-      #
-      # Default child template `c_${cluster_id}_${rp_uuid}_${role_name}`
-      # gives each (cluster x project x role) its OWN group -- required
-      # for correct per-project access in Rancher. Any custom template
-      # MUST include a per-project discriminator (${rp_uuid},
-      # ${rp_uuid_short}, or ${project_name}); without it, multiple
-      # projects share one group and a user added to project A also
-      # gains access to B, C, ... via the shared group's PRTBs.
-      #
-      # Recommended human-readable opt-in template:
-      #   c_${cluster_id}_${customer_slug}_${project_slug}_${rp_uuid_short}_${role_name}
-      # Renders e.g. "c_c-m-glwxdksp_hpc-demo-org_genomics-2026_8706dd1a_project_member"
-      #
-      # WARNING: changing the template after deployment leaves
-      # previously-named Keycloak groups orphaned (the operator adopts
-      # groups by name and never renames adopted groups). Memberships in
-      # the old groups become stale; plan a one-time manual migration if
-      # you switch templates against an existing deployment.
-      parent_group_name: "c_${cluster_id}"
-      group_name_template: "c_${cluster_id}_${rp_uuid}_${role_name}"
-
-      # ── Optional: Keycloak user lookup ───────────────────────────
-
-      # Which Waldur field identifies a member, and how the operator
-      # finds it in the Rancher Keycloak.
-      #
-      # keycloak_user_identity_source:
-      #   username (default) -- Waldur username. Works whenever Waldur
-      #                         usernames align with Keycloak ones (the
-      #                         typical OIDC mapping does this via the
-      #                         `preferred_username` claim).
-      #   uuid               -- Waldur user UUID. Only correct with
-      #                         lookup `id` when Waldur was OIDC-provisioned
-      #                         and its UUIDs were seeded from `sub`.
-      #   civil_number       -- the user's civil code, for a Rancher
-      #                         Keycloak that is NOT the one Waldur logs in
-      #                         with. The offering must expose civil_number.
-      # keycloak_user_lookup:
-      #   username (default) -- match keycloak.user.username
-      #   id                 -- match keycloak.user.id (source uuid only)
-      #   attribute          -- match the user attribute named by
-      #                         keycloak_lookup_attribute (operator 0.5.0+)
-      #
-      # keycloak_use_user_id: true is the deprecated spelling of
-      # source uuid + lookup id.
-      keycloak_user_identity_source: username
-      keycloak_user_lookup: username
-
-      # Civil code, Rancher Keycloak username = civil code (e.g. a TARA
-      # broker with `sub` as username). Lowercased by default, because
-      # Keycloak stores usernames lowercased:
-      # keycloak_user_identity_source: civil_number
-      # keycloak_user_identity_template: "EE${value}"
-      #
-      # Civil code stored in a user attribute (declared in the realm user
-      # profile; operator 0.5.0+). Matched verbatim:
-      # keycloak_user_identity_source: civil_number
-      # keycloak_user_lookup: attribute
-      # keycloak_lookup_attribute: personalCode
-      # keycloak_user_identity_template: "${value}"     # default
-      # keycloak_user_identity_lowercase: false         # default for attribute
-      #
-      # Waldur and the Rancher Keycloak share an upstream identity provider:
-      # also send each member's id at that provider (case preserved), so an
-      # operator with createMissingUsers (0.6.0+) can pre-create users who
-      # have not logged in to Rancher yet. Username lookup only:
-      # keycloak_identity_provider: tara
-      #
-      # Civil codes are stored in plaintext in the CR spec/status: keep
-      # `get` on managedrancherprojects in this namespace restricted.
-
-      # ── Optional: cluster-scope role mapping (operator 0.4.0+) ───
-      #
-      # Maps Waldur Resource-level role names → Rancher CLUSTER role
-      # template IDs. When set, every CR for this offering carries a
-      # `spec.cluster.keycloak.roleBindings` block built from the
-      # Resource's user-roles (one set, fanned out across the per-RP
-      # CRs the agent emits). The operator de-duplicates the underlying
-      # CRTBs by (clusterId, principal, role).
-      #
-      # Cluster groups are intentionally shared across all RPs within
-      # a Resource -- the `cluster_group_name_template` default below
-      # has NO ${rp_uuid} discriminator, since the binding IS cluster-
-      # wide. The literal "cluster" segment guards against collisions
-      # with the project-scope template (which always carries an
-      # ${rp_uuid} hex prefix).
-      #
-      # Without this section the cluster bindings are not emitted, and
-      # the operator behaves as in 0.3.x.
-      #
-      # Requires operator 0.4.0+. Against an older operator the failure
-      # is SILENT, not loud: the pre-0.4.0 CRD is a structural schema
-      # with no `x-kubernetes-preserve-unknown-fields`, so the API
-      # server PRUNES `spec.cluster` on apply -- no rejection, no error
-      # in the agent or operator logs, the CRs just never grow the
-      # block and no CRTB is ever created. If cluster roles appear to
-      # do nothing, check the operator version first:
-      #   kubectl get crd managedrancherprojects.waldur.io \
-      #     -o jsonpath='{.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.cluster}'
-      # An empty result means the operator predates 0.4.0.
+      # Cluster-scope bindings, shared by all CRs of a resource. No
+      # cluster bindings when unset.
       cluster_role_map:
-        resource_member: "cluster-member"
-        resource_admin: "cluster-owner"
+        cluster_admin: "waldur-cluster-admin"
 
-      # Override the default cluster-scope group name. Available variables
-      # (same set as group_name_template, plus the Resource-side slugs;
-      # ${rp_uuid} / ${rp_uuid_short} / ${project_name} are NOT useful
-      # at cluster scope -- the binding spans all RPs of the Resource):
-      #   ${cluster_id}      Rancher cluster ID
-      #   ${role_name}       Waldur Resource-level role name (pre-mapping)
-      #   ${customer_slug}   Waldur Customer (organization) slug
-      #   ${resource_slug}   Waldur Resource slug (1:1 with cluster)
-      #   ${project_slug}    Waldur Project slug (parent of the Resource)
-      #
-      # Default below is the safe minimum; the literal "cluster" segment
-      # guards against name collisions with the project-scope template
-      # (which always carries an rp_uuid hex prefix).
-      #
-      # Recommended human-readable opt-in:
-      #   c_${cluster_id}_${customer_slug}_${resource_slug}_cluster_${role_name}
-      # Renders e.g. "c_c-m-glwxdksp_hpc-demo-org_adamas-cluster_cluster_resource_member"
-      cluster_group_name_template: "c_${cluster_id}_cluster_${role_name}"
-
-      # ── Optional: import people added in Keycloak by hand ────────
-      #
-      # The operator, with externalMemberPattern set (e.g.
-      # "^[a-z]{2}[0-9]+$"), keeps a group member the CR never named and
-      # lists them in status.*RoleBindings[].externalMembers. With this on,
-      # the agent gives each of them the Waldur role their group maps to
-      # (role_map / cluster_role_map), finding or creating the account
-      # through Waldur's Identity Bridge, and emits a binding for every
-      # mapped role, empty or not, so each role has a group to add people to.
-      #
-      # Needs: keycloak_user_lookup: username, no identity template, a
-      # STAFF waldur_api_token, the Identity Bridge on in Waldur and, for
-      # civil_number, keycloak_identity_provider plus civil_number in
-      # FEDERATED_IDENTITY_SYNC_ALLOWED_ATTRIBUTES and
-      # ENABLED_USER_PROFILE_ATTRIBUTES. Turn it on one cycle before the
-      # operator's pattern. Only the operator may write the CR status.
-      # See "Continuous import of members added in Keycloak" in README.md.
-      #
-      # import_external_members: true   # or dry_run: log what would be
-      #                                 # granted and created, change nothing
-      # identity_bridge_source: "isd:rancher"
-      # external_member_username_prefix: "rancher-"   # default
+      # Group name templates (defaults shown). The Keycloak mapper must
+      # render the same names. Variables: ${cluster_id}, ${role_name},
+      # ${resource_uuid}, ${rp_uuid}, ${rp_uuid_short}, ${customer_slug},
+      # ${project_slug}, ${resource_slug}, ${project_name}. A project
+      # template needs a per-project discriminator (${rp_uuid},
+      # ${rp_uuid_short} or ${project_name}).
+      group_name_template: "c_${cluster_id}_${rp_uuid}_${role_name}"
+      cluster_group_name_template: "c_${cluster_id}_${resource_uuid}_cluster_${role_name}"

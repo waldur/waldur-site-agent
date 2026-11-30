@@ -10,10 +10,6 @@ import pytest
 
 from waldur_site_agent.common.structures import RootConfiguration
 from waldur_site_agent_rancher_kc_crd.schemas import RancherKcCrdBackendSettingsSchema
-from waldur_site_agent_rancher_kc_crd.translator import (
-    IdentitySettings,
-    resolve_identity_settings,
-)
 
 BACKENDS = ['rancher-kc-crd']
 
@@ -71,136 +67,32 @@ def test_misspelt_key_is_reported(backend, caplog):
 
 
 # ---------------------------------------------------------------------
-# Member identity settings
+# Removed sync mode
 # ---------------------------------------------------------------------
 
-@pytest.mark.parametrize(
-    ("settings", "expected"),
-    [
-        ({}, IdentitySettings("username", "username", None, "${value}", True)),
-        (
-            {"keycloak_use_user_id": True},
-            IdentitySettings("uuid", "id", None, "${value}", False),
-        ),
-        (
-            {"keycloak_use_user_id": False, "keycloak_user_identity_source": "uuid"},
-            IdentitySettings("uuid", "username", None, "${value}", True),
-        ),
-        (
-            {
-                "keycloak_user_identity_source": "civil_number",
-                "keycloak_user_identity_template": "EE${value}",
-            },
-            IdentitySettings("civil_number", "username", None, "EE${value}", True),
-        ),
-        (
-            {
-                "keycloak_user_identity_source": "civil_number",
-                "keycloak_user_lookup": "attribute",
-                "keycloak_lookup_attribute": "personalCode",
-            },
-            IdentitySettings("civil_number", "attribute", "personalCode", "${value}", False),
-        ),
-        (
-            {
-                "keycloak_user_identity_source": "civil_number",
-                "keycloak_user_identity_lowercase": False,
-            },
-            IdentitySettings("civil_number", "username", None, "${value}", False),
-        ),
-        (
-            {
-                "keycloak_user_identity_source": "civil_number",
-                "keycloak_identity_provider": "tara",
-            },
-            IdentitySettings("civil_number", "username", None, "${value}", True, "tara"),
-        ),
-        (
-            {"keycloak_identity_provider": "tara"},
-            IdentitySettings("username", "username", None, "${value}", True, "tara"),
-        ),
-    ],
-)
-def test_identity_settings_resolve(settings, expected):
-    assert resolve_identity_settings(settings) == expected
-    RancherKcCrdBackendSettingsSchema(**settings)
 
-
-@pytest.mark.parametrize(
-    ("settings", "error"),
-    [
-        (
-            {"keycloak_user_identity_source": "civil_number", "keycloak_user_lookup": "id"},
-            "only works with keycloak_user_identity_source=uuid",
-        ),
-        ({"keycloak_user_lookup": "id"}, "only works with keycloak_user_identity_source=uuid"),
-        ({"keycloak_user_lookup": "attribute"}, "requires keycloak_lookup_attribute"),
-        ({"keycloak_lookup_attribute": "personalCode"}, "only used with"),
-        (
-            {"keycloak_use_user_id": True, "keycloak_user_identity_source": "civil_number"},
-            "deprecated form",
-        ),
-        (
-            {
-                "keycloak_use_user_id": True,
-                "keycloak_user_lookup": "attribute",
-                "keycloak_lookup_attribute": "a",
-            },
-            "deprecated form",
-        ),
-        ({"keycloak_user_identity_template": "EE"}, "must contain"),
-        ({"keycloak_user_identity_source": "email"}, "keycloak_user_identity_source"),
-        (
-            {"keycloak_identity_provider": "tara", "keycloak_user_identity_source": "uuid"},
-            "not uuid",
-        ),
-        (
-            {
-                "keycloak_identity_provider": "tara",
-                "keycloak_user_identity_source": "civil_number",
-                "keycloak_user_lookup": "attribute",
-                "keycloak_lookup_attribute": "personalCode",
-            },
-            "username only",
-        ),
-        (
-            {"keycloak_identity_provider": "tara", "keycloak_user_identity_lowercase": False},
-            "lowercased member identifier",
-        ),
-        ({"keycloak_identity_provider": "tara", "keycloak_use_user_id": True}, "username only"),
-    ],
-)
-def test_invalid_identity_settings_are_rejected(settings, error):
-    with pytest.raises(ValueError, match=error):
-        resolve_identity_settings(settings)
-    with pytest.raises(ValueError):  # noqa: PT011
-        RancherKcCrdBackendSettingsSchema(**settings)
-
-
-def test_empty_identity_provider_is_rejected():
-    # An empty alias would silently switch the feature off.
-    with pytest.raises(ValueError):  # noqa: PT011
-        RancherKcCrdBackendSettingsSchema(keycloak_identity_provider="")
-
-
-def test_invalid_identity_combination_is_reported_on_load(caplog):
+def test_membership_source_token_is_accepted(caplog):
     settings = copy.deepcopy(VALID_SETTINGS)
-    settings["keycloak_user_identity_source"] = "civil_number"
-    settings["keycloak_user_lookup"] = "id"
-    with caplog.at_level(logging.WARNING):
-        _load(settings, "rancher-kc-crd")
-    assert any("keycloak_user_lookup=id" in m for m in _schema_warnings(caplog))
-
-
-def test_civil_number_settings_load_without_warnings(caplog):
-    settings = copy.deepcopy(VALID_SETTINGS)
-    settings.update(
-        keycloak_user_identity_source="civil_number",
-        keycloak_user_lookup="attribute",
-        keycloak_lookup_attribute="personalCode",
-        keycloak_user_identity_template="EE${value}",
-        keycloak_user_identity_lowercase=False,
-    )
+    settings["membership_source"] = "token"
     with caplog.at_level(logging.WARNING):
         _load(settings, "rancher-kc-crd")
     assert _schema_warnings(caplog) == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "error"),
+    [
+        ({"membership_source": "sync"}, "migrate-from-keycloak-mode.md"),
+        ({"keycloak_user_identity_source": "civil_number"}, "keycloak_user_identity_source"),
+        ({"keycloak_use_user_id": True}, "keycloak_use_user_id"),
+        ({"parent_group_name": "c_${cluster_id}"}, "parent_group_name"),
+        ({"import_external_members": True}, "import_external_members"),
+    ],
+)
+def test_sync_mode_settings_are_rejected(extra, error, caplog):
+    with pytest.raises(ValueError, match=error):
+        RancherKcCrdBackendSettingsSchema(**extra)
+    settings = {**copy.deepcopy(VALID_SETTINGS), **extra}
+    with caplog.at_level(logging.WARNING):
+        _load(settings, "rancher-kc-crd")
+    assert any(error in m for m in _schema_warnings(caplog))

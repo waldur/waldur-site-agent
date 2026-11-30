@@ -60,8 +60,7 @@ def _make_settings() -> dict:
         "namespace": os.environ.get("CRD_NAMESPACE", "waldur-system"),
         "kubeconfig_path": os.environ.get("KUBECONFIG"),
         "context": os.environ.get("KUBE_CONTEXT"),
-        # Keycloak group naming irrelevant for quota-only tests.
-        "parent_group_name": "rkc-plugin-test",
+        # Group naming irrelevant for quota-only tests.
         "group_name_template": "rkc-plugin-test-${role_name}",
         "role_map": {},
         # No waldur_api_url/token — we mock the SDK calls below.
@@ -132,7 +131,6 @@ class TestPullResourceQuotaPropagation:
         )
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[rp]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
@@ -150,7 +148,6 @@ class TestPullResourceQuotaPropagation:
         # Round 1: limits = {cpu: 500}
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[rp_a]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
@@ -161,7 +158,6 @@ class TestPullResourceQuotaPropagation:
         # Round 2: admin bumps the limits in Waldur → cpu doubled, memory added
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[rp_b]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
@@ -183,13 +179,11 @@ class TestPullResourceQuotaPropagation:
 
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[rp_a]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[rp_b]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
@@ -243,7 +237,6 @@ class TestOrphanPruning:
             patch.object(
                 self.backend, "_fetch_resource_projects", return_value=[rp_a, rp_b]
             ),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
@@ -255,7 +248,6 @@ class TestOrphanPruning:
         # Rancher + Keycloak cleanup -- not asserted here).
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[rp_b]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
@@ -274,7 +266,6 @@ class TestOrphanPruning:
         # Sync 1: one RP -> one CR.
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[rp_a]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
@@ -283,7 +274,6 @@ class TestOrphanPruning:
         # Sync 2: Waldur reports an empty list (resource has no RPs).
         with (
             patch.object(self.backend, "_fetch_resource_projects", return_value=[]),
-            patch.object(self.backend, "_fetch_resource_project_users", return_value=[]),
         ):
             self.backend.pull_resource(self.resource)
 
