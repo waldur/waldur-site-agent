@@ -12,6 +12,7 @@ from waldur_site_agent_litellm import chat_accounts, ownership
 from waldur_site_agent_litellm.backend import LiteLLMBackend
 from waldur_site_agent_litellm.client import (
     META_CHAT_ACCOUNT,
+    META_CHAT_CREATED,
     META_CREATED,
     META_OWNERSHIP,
     META_RESOURCE,
@@ -1544,3 +1545,97 @@ def test_an_adopted_admin_has_no_key_lookup():
     assert _add(backend) == {USERNAME}
 
     backend.litellm_client.list_user_keys.assert_not_called()
+
+
+# --- initial passwords handed to Waldur ---------------------------------------
+
+
+def _held(account: str | None, created: str | None, **kwargs) -> dict:
+    """A record the plugin holds open on ``RID``, with its chat account fields."""
+    record = _owned_user(_period(RID, "2026-10-01", None), **kwargs)
+    if account is not None:
+        record["metadata"][META_CHAT_ACCOUNT] = account
+    if created is not None:
+        record["metadata"][META_CHAT_CREATED] = created
+    return record
+
+
+def _listing(backend: LiteLLMBackend, *records: dict) -> None:
+    backend.litellm_client.list_users.return_value = list(records)
+    backend._invalidate_users_cache()
+
+
+def test_an_account_the_plugin_creates_is_recorded_as_made_by_it():
+    backend = _make_backend()
+    backend.litellm_client.get_user.return_value = None
+
+    _add(backend)
+
+    metadata = backend.litellm_client.get_user(EMAIL)["metadata"]
+    assert metadata[META_CHAT_CREATED] == NEW_ACCOUNT == metadata[META_CHAT_ACCOUNT]
+
+
+def test_binding_an_existing_account_does_not_mark_it_as_made_by_the_plugin():
+    backend = _make_backend()
+    backend.litellm_client.get_user.return_value = _owned_user(_period(RID, "2026-10-01", None))
+
+    backend._bind_chat_account(EMAIL, "owui-sso")
+
+    _, fields = backend.litellm_client.update_user.call_args[0]
+    assert META_CHAT_CREATED not in fields["metadata"]
+
+
+def test_the_initial_password_is_the_derived_one_for_an_account_the_plugin_made():
+    backend = _make_backend()
+    _listing(backend, _held(account="owui-1", created="owui-1"))
+
+    assert backend.issues_initial_passwords
+    assert backend.initial_password(USERNAME) == chat_accounts.derived_password(
+        "s3cret-never-shown", EMAIL
+    )
+
+
+@pytest.mark.parametrize(
+    ("account", "created"),
+    [
+        # Bound: IdP-backed, or made by an older agent with the shared password.
+        ("owui-1", None),
+        # Made by the plugin, then replaced by an account bound by hand.
+        ("owui-2", "owui-1"),
+        # Never had an account recorded.
+        (None, None),
+    ],
+)
+def test_no_initial_password_for_an_account_whose_password_the_plugin_never_set(account, created):
+    backend = _make_backend()
+    _listing(backend, _held(account=account, created=created))
+
+    assert backend.initial_password(USERNAME) is None
+
+
+def test_no_initial_password_for_a_released_member():
+    backend = _make_backend()
+    record = _owned_user(_period(RID, "2026-09-01", "2026-09-30"))
+    record["metadata"][META_CHAT_ACCOUNT] = record["metadata"][META_CHAT_CREATED] = "owui-1"
+    _listing(backend, record)
+
+    assert backend.initial_password(USERNAME) is None
+
+
+def test_no_initial_password_when_the_username_holds_two_addresses():
+    backend = _make_backend()
+    _listing(
+        backend,
+        _held(account="owui-1", created="owui-1"),
+        _held(account="owui-2", created="owui-2", email="ada@new.example.com"),
+    )
+
+    assert backend.initial_password(USERNAME) is None
+
+
+def test_no_initial_passwords_without_managed_password_accounts():
+    backend = _make_backend(_sso_settings())
+    _listing(backend, _held(account="owui-1", created="owui-1"))
+
+    assert not backend.issues_initial_passwords
+    assert backend.initial_password(USERNAME) is None

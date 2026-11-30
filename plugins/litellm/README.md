@@ -817,12 +817,25 @@ been verified end to end against real Keycloak — see [Running behind an identi
 provider](#running-behind-an-identity-provider-sso), which also carries the deployment
 requirements that come with it.
 
-`managed_password` exists because that is where most deployments start. Waldur has no
-channel to hand a password to one person, and giving every account the same
-`initial_password` let any member sign in as any other who had not changed it. Open
-WebUI does not force a change on first login. So each account now gets
-`HMAC-SHA256(password_secret, address)`, and a person told their own password cannot
-compute anyone else's. Print it for handout with the CLI the plugin installs:
+`managed_password` exists because that is where most deployments start. Giving every
+account the same `initial_password` let any member sign in as any other who had not
+changed it, and Open WebUI does not force a change on first login. So each account now
+gets `HMAC-SHA256(password_secret, address)`, and a person told their own password
+cannot compute anyone else's.
+
+**Members find their password in Waldur.** After creating an account, the agent stores
+its password on the member's offering user, encrypted. The member reveals it from their
+offering accounts in the portal; nobody else can, not even staff, who would have to
+impersonate them. It is the **initial** password: a change the member makes in Open
+WebUI never reaches Waldur, so after one the stored value no longer works, and a member
+who forgets the new one needs an Open WebUI admin to reset it. The agent stores a
+password only for accounts it created itself. An account it bound (IdP-backed, or made
+by an older agent with the shared password) has a password the agent never knew, so
+Waldur shows none. The agent sends a password on each membership pass until Waldur
+holds it, so a failed send is retried. A Waldur too old to store one is sent nothing.
+
+Operators can still print a password with the CLI the plugin installs, for a Waldur that
+cannot store it or to answer a support request:
 
 ```bash
 waldur-litellm-chat-password ada@example.org     # prompts for password_secret

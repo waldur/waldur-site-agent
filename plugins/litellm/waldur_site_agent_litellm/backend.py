@@ -34,6 +34,7 @@ from .client import (
     LEGACY_MEMBER_ROLE,
     MEMBER_ROLE,
     META_CHAT_ACCOUNT,
+    META_CHAT_CREATED,
     META_CREATED,
     META_KEY,
     META_OWNERSHIP,
@@ -2881,7 +2882,7 @@ class LiteLLMBackend(backends.BaseBackend):
             msg = f"Open WebUI created an account for {email} but returned no id"
             raise OpenWebUIError(msg)
         try:
-            if not self._bind_chat_account(email, account_id):
+            if not self._bind_chat_account(email, account_id, created=True):
                 msg = f"No LiteLLM user for {email} to record their Open WebUI account on"
                 raise LiteLLMBackendError(msg)
         except BackendError:
@@ -2901,8 +2902,11 @@ class LiteLLMBackend(backends.BaseBackend):
             raise
         logger.info("Created Open WebUI account for %s", email)
 
-    def _bind_chat_account(self, email: str, account_id: str) -> bool:
+    def _bind_chat_account(self, email: str, account_id: str, created: bool = False) -> bool:
         """Record ``account_id`` as the person's account on their LiteLLM user.
+
+        ``created`` says the plugin made the account with the person's derived
+        password, which is then theirs to reveal in Waldur (``initial_password``).
 
         Read fresh, not from the listing: ``/user/update`` replaces the whole metadata,
         and a stale copy would drop an ownership period opened since. False when the
@@ -2912,12 +2916,52 @@ class LiteLLMBackend(backends.BaseBackend):
         if record is None:
             return False
         metadata = self._user_metadata(record)
-        if metadata.get(META_CHAT_ACCOUNT) != account_id:
-            self.litellm_client.update_user(
-                email, {"metadata": {**metadata, META_CHAT_ACCOUNT: account_id}}
-            )
+        updated = {**metadata, META_CHAT_ACCOUNT: account_id}
+        if created:
+            updated[META_CHAT_CREATED] = account_id
+        if updated != metadata:
+            self.litellm_client.update_user(email, {"metadata": updated})
             self._invalidate_users_cache()
         return True
+
+    @property
+    def issues_initial_passwords(self) -> bool:  # type: ignore[override]
+        """Whether the plugin creates chat accounts with a password of their own."""
+        return (
+            self.openwebui_client is not None
+            and self.account_provisioning == PROVISIONING_MANAGED_PASSWORD
+            and bool(self.password_secret)
+        )
+
+    def initial_password(self, username: str) -> str | None:
+        """The derived password the plugin created ``username``'s chat account with.
+
+        Only for an account the plugin created and still records as theirs: one it
+        bound (IdP-backed, or made by an older agent with the shared password) has a
+        password the plugin never knew. None as well when the username matches more
+        than one held record, rather than guessing which address the account is under.
+        """
+        if not self.issues_initial_passwords:
+            return None
+        candidates = [
+            email
+            for email, record in self._managed_users().items()
+            if self._created_chat_account(self._user_metadata(record), username)
+        ]
+        if len(candidates) != 1:
+            return None
+        return chat_accounts.derived_password(str(self.password_secret), candidates[0])
+
+    @staticmethod
+    def _created_chat_account(metadata: dict, username: str) -> bool:
+        """Whether ``metadata`` is ``username``'s, held, with an account the plugin made."""
+        account = metadata.get(META_CHAT_ACCOUNT)
+        return (
+            str(metadata.get(META_USERNAME) or "") == username
+            and ownership.current_owner(ownership.periods_of(metadata)) is not None
+            and bool(account)
+            and metadata.get(META_CHAT_CREATED) == account
+        )
 
     def _provisioned_before_cutoff(self, metadata: dict) -> bool:
         """Whether the person held an entitlement here before the migration cutoff.

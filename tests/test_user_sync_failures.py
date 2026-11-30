@@ -119,6 +119,7 @@ def membership_processor():
     processor.offering.backend_settings = {}
     processor.offering.username_reconciliation_enabled = False
     processor.expose_backend_error_details = True
+    processor._initial_passwords_waiting = None
     processor._refresh_local_offering_users = mock.Mock(return_value=[])
     processor._sync_user_profiles_to_backend = mock.Mock()
     processor._fetch_source_project = mock.Mock(return_value=None)
@@ -373,3 +374,76 @@ class TestEventPathLogsFailures:
         assert usernames == {"alice"}
         (message,) = _user_sync_errors(mock_error)
         assert "bob" in message and "cannot add bob" in message
+
+
+class TestInitialPasswordsAfterTheMembers:
+    def _sync(self, processor, backend, new):
+        processor.resource_backend = backend
+        processor._group_resource_usernames = mock.Mock(return_value=_group(new=new))
+        resource = _resource()
+        return processor._sync_resource_users(
+            resource, BackendResourceInfo(backend_id=resource.backend_id), []
+        )
+
+    @mock.patch("waldur_site_agent.common.processors.initial_passwords.push_initial_passwords")
+    @mock.patch("waldur_site_agent.common.processors.initial_passwords.waiting_offering_users")
+    def test_the_members_the_sync_leaves_are_offered_to_waldur(
+        self, mock_waiting, mock_push, membership_processor
+    ):
+        mock_waiting.return_value = {"alice": "u-alice"}
+        backend = _backend(failing_adds={"bob"})
+        backend.issues_initial_passwords = True
+
+        self._sync(membership_processor, backend, {"alice", "bob"})
+
+        mock_waiting.assert_called_once_with(
+            membership_processor.waldur_rest_client, str(membership_processor.offering.uuid)
+        )
+        (call,) = mock_push.call_args_list
+        assert call.args[1] is backend
+        assert call.args[2] == {"alice": "u-alice"}
+        assert set(call.args[3]) == {"alice"}
+
+    @mock.patch("waldur_site_agent.common.processors.initial_passwords.push_initial_passwords")
+    @mock.patch("waldur_site_agent.common.processors.initial_passwords.waiting_offering_users")
+    def test_the_offering_is_listed_once_per_pass_not_once_per_resource(
+        self, mock_waiting, mock_push, membership_processor
+    ):
+        mock_waiting.return_value = {}
+        backend = _backend()
+        backend.issues_initial_passwords = True
+
+        self._sync(membership_processor, backend, {"alice"})
+        self._sync(membership_processor, backend, {"bob"})
+
+        mock_waiting.assert_called_once()
+        assert mock_push.call_count == 2
+
+    @mock.patch("waldur_site_agent.common.processors.initial_passwords.waiting_offering_users")
+    def test_a_backend_that_issues_none_costs_no_request(self, mock_waiting, membership_processor):
+        self._sync(membership_processor, _backend(), {"alice"})
+
+        mock_waiting.assert_not_called()
+
+    @mock.patch("waldur_site_agent.common.processors.initial_passwords.waiting_offering_users")
+    def test_a_failed_listing_does_not_fail_the_sync(self, mock_waiting, membership_processor):
+        mock_waiting.side_effect = RuntimeError("waldur down")
+        backend = _backend()
+        backend.issues_initial_passwords = True
+
+        usernames = self._sync(membership_processor, backend, {"alice"})
+
+        assert usernames == {"alice"}
+
+    @mock.patch("waldur_site_agent.common.processors.initial_passwords.waiting_offering_users")
+    def test_a_failed_listing_is_not_repeated_for_every_resource(
+        self, mock_waiting, membership_processor
+    ):
+        mock_waiting.side_effect = RuntimeError("waldur down")
+        backend = _backend()
+        backend.issues_initial_passwords = True
+
+        self._sync(membership_processor, backend, {"alice"})
+        self._sync(membership_processor, backend, {"bob"})
+
+        mock_waiting.assert_called_once()
