@@ -4,7 +4,12 @@ import pytest
 import respx
 import httpx
 
-from waldur_site_agent_nextcloud.client import NextcloudClient, _gib_to_bytes, _bytes_to_gib
+from waldur_site_agent_nextcloud.client import (
+    NextcloudClient,
+    _bytes_to_gib,
+    _gib_to_bytes,
+    is_valid_uid,
+)
 from waldur_site_agent_nextcloud.exceptions import (
     NextcloudAPIError,
     NextcloudAuthError,
@@ -167,6 +172,15 @@ def test_add_user_to_group_already_in_group(client):
 
 
 @respx.mock
+def test_add_user_to_group_already_in_group_http_400(client):
+    # OCS v2 answers custom status codes with HTTP 400 and the OCS body
+    respx.post(f"{OCS}/cloud/users/alice/groups").mock(
+        return_value=httpx.Response(400, json=_ocs_err(102, "User already in group"))
+    )
+    client.add_user_to_group("alice", "g1")  # must not raise
+
+
+@respx.mock
 def test_add_user_to_group_error(client):
     respx.post(f"{OCS}/cloud/users/alice/groups").mock(
         return_value=httpx.Response(200, json=_ocs_err(998, "not allowed"))
@@ -181,6 +195,121 @@ def test_remove_user_from_group(client):
         return_value=httpx.Response(200, json=_ocs_ok())
     )
     client.remove_user_from_group("alice", "g1")
+
+
+# ------------------------------------------------------------------
+# create_user
+# ------------------------------------------------------------------
+
+PROVISION = f"{OCS}/apps/user_oidc/api/v1/user"
+
+
+# Shape as returned by user_oidc 8.13 (trimmed)
+PROVIDERS = [
+    {
+        "id": 1,
+        "identifier": "keycloak",
+        "clientId": "nextcloud",
+        "settings": {"uniqueUid": False, "mappingUid": "preferred_username"},
+    },
+    {"id": 2, "identifier": "other", "settings": {"uniqueUid": True}},
+]
+
+
+@respx.mock
+def test_get_oidc_provider_found(client):
+    respx.get(f"{OCS}/apps/user_oidc/api/v1/provider").mock(
+        return_value=httpx.Response(200, json=_ocs_ok(PROVIDERS))
+    )
+    provider = client.get_oidc_provider(2)
+    assert provider is not None
+    assert provider["identifier"] == "other"
+
+
+@respx.mock
+def test_get_oidc_provider_missing(client):
+    respx.get(f"{OCS}/apps/user_oidc/api/v1/provider").mock(
+        return_value=httpx.Response(200, json=_ocs_ok(PROVIDERS))
+    )
+    assert client.get_oidc_provider(99) is None
+
+
+@respx.mock
+def test_get_oidc_provider_endpoint_unavailable(client):
+    respx.get(f"{OCS}/apps/user_oidc/api/v1/provider").mock(
+        return_value=httpx.Response(404, text="Not Found")
+    )
+    with pytest.raises(NextcloudAPIError):
+        client.get_oidc_provider(1)
+
+
+@respx.mock
+def test_create_user_success(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    post_route = respx.post(PROVISION).mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"user_id": "alice"}))
+    )
+    uid = client.create_user("alice", 3, email="alice@example.com", display_name="Alice A")
+    assert uid == "alice"
+    body = post_route.calls.last.request.content.decode()
+    assert "providerId=3" in body
+    assert "userId=alice" in body
+    assert "email=alice%40example.com" in body
+    assert "displayName=Alice+A" in body
+    assert "password" not in body
+
+
+@respx.mock
+def test_create_user_noop_when_already_exists(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"id": "alice"}))
+    )
+    post_route = respx.post(PROVISION).mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"user_id": "alice"}))
+    )
+    assert client.create_user("alice", 3) == "alice"
+    assert not post_route.called
+
+
+@respx.mock
+def test_create_user_minimal(client):
+    respx.get(f"{OCS}/cloud/users/bob").mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    post_route = respx.post(PROVISION).mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"user_id": "bob"}))
+    )
+    client.create_user("bob", 3)
+    body = post_route.calls.last.request.content.decode()
+    assert "email" not in body
+    assert "displayName" not in body
+
+
+@respx.mock
+def test_create_user_returns_uid_from_user_oidc(client):
+    """With "unique user id" on, user_oidc stores the account under another uid."""
+    respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    respx.post(PROVISION).mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"user_id": "5f2b9c"}))
+    )
+    assert client.create_user("alice", 3) == "5f2b9c"
+
+
+@respx.mock
+def test_create_user_raises_on_api_error(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    respx.post(PROVISION).mock(
+        return_value=httpx.Response(400, json=_ocs_err(400, "Provider not found"))
+    )
+    with pytest.raises(NextcloudAPIError, match="Failed to create user alice") as exc_info:
+        client.create_user("alice", 99)
+    assert exc_info.value.ocs_statuscode == 400
 
 
 # ------------------------------------------------------------------
@@ -306,3 +435,80 @@ def test_bytes_to_gib():
     assert _bytes_to_gib(1024**3 - 1) == 1.0   # rounds to 2 decimal places
     assert _bytes_to_gib(512 * 1024**2) == 0.5  # sub-GB values preserved
     assert _bytes_to_gib(0) == 0.0
+
+
+# ------------------------------------------------------------------
+# Review fixes: path escaping, uid validation, existence check
+# ------------------------------------------------------------------
+
+
+@respx.mock
+def test_user_exists_false_only_for_not_found(client):
+    respx.get(f"{OCS}/cloud/users/ghost").mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    assert client.user_exists("ghost") is False
+
+
+@respx.mock
+def test_user_exists_raises_on_server_error(client):
+    """A 5xx must not be read as "missing": create_user would then run for an existing user."""
+    respx.get(f"{OCS}/cloud/users/alice").mock(return_value=httpx.Response(503, text="busy"))
+    with pytest.raises(NextcloudAPIError):
+        client.user_exists("alice")
+
+
+@respx.mock
+def test_create_user_does_not_post_when_existence_unknown(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(return_value=httpx.Response(500, text="boom"))
+    post_route = respx.post(PROVISION).mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"user_id": "alice"}))
+    )
+    with pytest.raises(NextcloudAPIError):
+        client.create_user("alice", 3)
+    assert not post_route.called
+
+
+@respx.mock
+def test_create_user_tolerates_non_dict_data(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    respx.post(PROVISION).mock(return_value=httpx.Response(200, json=_ocs_ok(["unexpected"])))
+    assert client.create_user("alice", 3) == "alice"
+
+
+@respx.mock
+def test_path_segments_are_escaped(client):
+    """A crafted name cannot reach another OCS endpoint as admin."""
+    route = respx.get().mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    assert client.user_exists("../groups/admin") is False
+    assert route.calls.last.request.url.raw_path == b"/ocs/v2.php/cloud/users/..%2Fgroups%2Fadmin"
+
+
+@respx.mock
+def test_username_with_query_is_escaped(client):
+    route = respx.post().mock(return_value=httpx.Response(200, json=_ocs_ok()))
+    client.add_user_to_group("alice?x=1", "g1")
+    assert route.calls.last.request.url.raw_path == b"/ocs/v2.php/cloud/users/alice%3Fx%3D1/groups"
+
+
+@pytest.mark.parametrize(
+    ("username", "valid"),
+    [
+        ("alice", True),
+        ("alice.smith@example.org", True),
+        ("o'brien-2_x", True),
+        ("../groups/admin", False),
+        ("alice?x=1", False),
+        ("alice#frag", False),
+        ("..", False),
+        (" alice", False),
+        ("", False),
+        ("ålice", False),
+    ],
+)
+def test_is_valid_uid(username, valid):
+    assert is_valid_uid(username) is valid

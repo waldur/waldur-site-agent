@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from waldur_site_agent.common.plugin_schemas import SECRET, SENSITIVE, CommonBackendSettingsSchema
 
 
@@ -25,3 +25,23 @@ class NextcloudBackendSettingsSchema(CommonBackendSettingsSchema):
         default=None, description="Allow members to re-share the group folder (default false)",
         json_schema_extra=SENSITIVE,
     )
+    preprovision_users: bool | None = Field(
+        default=None,
+        description="Create accounts via user_oidc before the first login (default false)",
+        json_schema_extra=SENSITIVE,
+    )
+    oidc_provider_id: int | None = Field(
+        default=None, ge=1,
+        description="user_oidc provider id (occ user_oidc:provider); needed for preprovision_users",
+        json_schema_extra=SENSITIVE,
+    )
+
+    @model_validator(mode="after")
+    def require_provider_for_preprovisioning(self) -> NextcloudBackendSettingsSchema:
+        """Pre-provisioning creates accounts under one user_oidc provider; name it."""
+        if self.preprovision_users and self.oidc_provider_id is None:
+            raise ValueError(
+                "preprovision_users requires oidc_provider_id "
+                "(the numeric id from 'occ user_oidc:provider')"
+            )
+        return self

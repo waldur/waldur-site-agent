@@ -7,7 +7,9 @@ per-folder quota without touching per-user quotas.
 
 import contextlib
 import logging
+import re
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from waldur_site_agent.backend.clients import BaseClient
@@ -23,6 +25,27 @@ from waldur_site_agent_nextcloud.exceptions import (
 logger = logging.getLogger(__name__)
 
 _GIB = 1024**3
+
+# Characters Nextcloud accepts in a uid (``OC\User\Manager::validateUserId``).
+_VALID_UID = re.compile(r"^[a-zA-Z0-9 _.@\-']+$")
+
+
+def is_valid_uid(username: str) -> bool:
+    """Return True if Nextcloud would accept *username* as a uid."""
+    return (
+        bool(_VALID_UID.match(username))
+        and username.strip() == username
+        and username not in (".", "..")
+    )
+
+
+def _seg(value: object) -> str:
+    """Escape *value* as a single URL path segment.
+
+    Usernames and group ids come from Waldur; unescaped, a ``/``, ``..``,
+    ``?`` or ``#`` in one would send the admin request to another endpoint.
+    """
+    return quote(str(value), safe="")
 
 
 def _bytes_to_gib(value: int) -> float:
@@ -88,10 +111,15 @@ class NextcloudClient(BaseClient):
                     f"Cannot connect to Nextcloud at {self.nextcloud_url}"
                 ) from exc
             details = ""
+            ocs_statuscode = None
             if isinstance(exc, httpx.HTTPStatusError):
                 with contextlib.suppress(Exception):
                     details = f" | {exc.response.status_code} | {exc.response.text[:500]}"
-            raise NextcloudAPIError(f"API request failed: {exc}{details}") from exc
+                with contextlib.suppress(Exception):
+                    ocs_statuscode = exc.response.json()["ocs"]["meta"]["statuscode"]
+            raise NextcloudAPIError(
+                f"API request failed: {exc}{details}", ocs_statuscode=ocs_statuscode
+            ) from exc
 
         return response
 
@@ -107,7 +135,8 @@ class NextcloudClient(BaseClient):
         code = meta.get("statuscode", 0)
         if code not in (100, 200):
             raise NextcloudAPIError(
-                f"OCS error {code}: {meta.get('message', 'unknown error')}"
+                f"OCS error {code}: {meta.get('message', 'unknown error')}",
+                ocs_statuscode=code,
             )
         return ocs.get("data")
 
@@ -128,14 +157,24 @@ class NextcloudClient(BaseClient):
     # ------------------------------------------------------------------
 
     def user_exists(self, username: str) -> bool:
-        """Return True if the user account exists in Nextcloud."""
+        """Return True if the user account exists in Nextcloud.
+
+        Only "user does not exist" (OCS 404, or 998 on OCS v1) means False.
+        Any other failure -- a 5xx, a timeout -- raises, so that a caller does
+        not take an existing account for a missing one.
+
+        Raises:
+            NextcloudAPIError: If existence could not be determined.
+        """
         try:
-            self._make_request("GET", f"{self.ocs_base}/cloud/users/{username}")
+            self._make_request("GET", f"{self.ocs_base}/cloud/users/{_seg(username)}")
             return True
         except NextcloudAuthError:
             raise
-        except NextcloudAPIError:
-            return False
+        except NextcloudAPIError as exc:
+            if exc.ocs_statuscode in (404, 998):
+                return False
+            raise
 
     def get_user(self, username: str) -> dict:
         """Return user details dict.
@@ -143,8 +182,83 @@ class NextcloudClient(BaseClient):
         Raises:
             NextcloudAPIError: If the user does not exist or the call fails.
         """
-        response = self._make_request("GET", f"{self.ocs_base}/cloud/users/{username}")
+        response = self._make_request("GET", f"{self.ocs_base}/cloud/users/{_seg(username)}")
         return self._parse_ocs(response)
+
+    def get_oidc_provider(self, provider_id: int) -> dict | None:
+        """Return user_oidc's configuration of the provider *provider_id*.
+
+        Reads the admin-only ``GET /apps/user_oidc/api/v1/provider`` listing.
+        Each entry carries ``id``, ``identifier`` and ``settings`` (among them
+        ``uniqueUid`` and ``mappingUid``).
+
+        Returns:
+            The provider entry, or ``None`` if no provider has that id.
+
+        Raises:
+            NextcloudAPIError: If the listing cannot be read, e.g. on a
+                user_oidc release without this endpoint.
+        """
+        response = self._make_request("GET", f"{self.ocs_base}/apps/user_oidc/api/v1/provider")
+        for provider in self._parse_ocs(response) or []:
+            if isinstance(provider, dict) and provider.get("id") == provider_id:
+                return provider
+        return None
+
+    def create_user(
+        self, username: str, provider_id: int, email: str = "", display_name: str = ""
+    ) -> str:
+        """Pre-provision a Nextcloud account in user_oidc's backend.
+
+        Uses user_oidc's provisioning API (``POST /apps/user_oidc/api/v1/user``,
+        user_oidc 6.1.0 or newer) instead of core ``POST /cloud/users``.  The
+        account belongs to the OIDC provider: it has no password (so login
+        cannot bypass the identity provider), no welcome email is sent, and the
+        user's first OIDC login lands in this same account, because user_oidc
+        looks the user up by provider and uid claim value in both cases.
+
+        No-ops if the account already exists, so user_oidc does not copy the
+        skeleton files into an existing home again.
+
+        Args:
+            username: Value of the uid claim the OIDC provider is mapped to
+                (e.g. ``preferred_username``).
+            provider_id: Numeric user_oidc provider id
+                (``occ user_oidc:provider``).
+            email: Optional email address.
+            display_name: Optional display name.
+
+        Returns:
+            The Nextcloud uid of the account.  It equals ``username`` unless
+            the provider is misconfigured: user_oidc does not check
+            ``providerId``, and for an unknown id, or with "unique user id"
+            on, it creates the account under a sha256 hash instead.
+
+        Raises:
+            NextcloudAPIError: On API failure.
+        """
+        if self.user_exists(username):
+            logger.debug("Nextcloud user %s already exists, skipping creation", username)
+            return username
+        data: dict[str, Any] = {"providerId": provider_id, "userId": username}
+        if email:
+            data["email"] = email
+        if display_name:
+            data["displayName"] = display_name
+        try:
+            response = self._make_request(
+                "POST", f"{self.ocs_base}/apps/user_oidc/api/v1/user", data=data
+            )
+            result = self._parse_ocs(response)
+        except NextcloudAPIError as exc:
+            raise NextcloudAPIError(
+                f"Failed to create user {username}: {exc}",
+                ocs_statuscode=exc.ocs_statuscode,
+            ) from exc
+        user_id = result.get("user_id") if isinstance(result, dict) else None
+        uid = str(user_id or username)
+        logger.info("Pre-provisioned Nextcloud user %s (uid %s)", username, uid)
+        return uid
 
     # ------------------------------------------------------------------
     # Group management
@@ -154,7 +268,7 @@ class NextcloudClient(BaseClient):
         """Return True if the group exists."""
         try:
             response = self._make_request(
-                "GET", f"{self.ocs_base}/cloud/groups/{group_id}"
+                "GET", f"{self.ocs_base}/cloud/groups/{_seg(group_id)}"
             )
             self._parse_ocs(response)
             return True
@@ -202,7 +316,7 @@ class NextcloudClient(BaseClient):
             return
         try:
             response = self._make_request(
-                "DELETE", f"{self.ocs_base}/cloud/groups/{group_id}"
+                "DELETE", f"{self.ocs_base}/cloud/groups/{_seg(group_id)}"
             )
             self._parse_ocs(response)
             logger.info("Deleted Nextcloud group: %s", group_id)
@@ -215,7 +329,7 @@ class NextcloudClient(BaseClient):
         """Return list of usernames that belong to the group."""
         try:
             response = self._make_request(
-                "GET", f"{self.ocs_base}/cloud/groups/{group_id}"
+                "GET", f"{self.ocs_base}/cloud/groups/{_seg(group_id)}"
             )
             data = self._parse_ocs(response)
             return data.get("users", [])
@@ -232,16 +346,16 @@ class NextcloudClient(BaseClient):
         try:
             response = self._make_request(
                 "POST",
-                f"{self.ocs_base}/cloud/users/{username}/groups",
+                f"{self.ocs_base}/cloud/users/{_seg(username)}/groups",
                 data={"groupid": group_id},
             )
-            # OCS 102 = "User already in group" — idempotent, not an error
-            if response.json().get("ocs", {}).get("meta", {}).get("statuscode") == 102:
-                logger.debug("User %s is already in group %s", username, group_id)
-                return
             self._parse_ocs(response)
             logger.info("Added user %s to group %s", username, group_id)
         except NextcloudAPIError as exc:
+            # OCS 102 = "User already in group" — idempotent, not an error
+            if exc.ocs_statuscode == 102:
+                logger.debug("User %s is already in group %s", username, group_id)
+                return
             raise NextcloudGroupError(
                 f"Failed to add user {username} to group {group_id}: {exc}"
             ) from exc
@@ -255,7 +369,7 @@ class NextcloudClient(BaseClient):
         try:
             response = self._make_request(
                 "DELETE",
-                f"{self.ocs_base}/cloud/users/{username}/groups",
+                f"{self.ocs_base}/cloud/users/{_seg(username)}/groups",
                 data={"groupid": group_id},
             )
             self._parse_ocs(response)
@@ -377,7 +491,7 @@ class NextcloudClient(BaseClient):
         try:
             response = self._make_request(
                 "POST",
-                f"{self.gf_base}/{folder_id}/groups/{group_id}",
+                f"{self.gf_base}/{folder_id}/groups/{_seg(group_id)}",
                 data={"permissions": permissions},
             )
             self._parse_ocs(response)

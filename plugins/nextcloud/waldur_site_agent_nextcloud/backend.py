@@ -13,14 +13,22 @@ Mapping:
 
 import logging
 import re
+from typing import Any
 
 from waldur_api_client.client import AuthenticatedClient
+from waldur_api_client.models.offering_user_state import OfferingUserState
 from waldur_api_client.models.resource import Resource as WaldurResource
 from waldur_site_agent.backend import backends, structures
 from waldur_site_agent.backend.exceptions import BackendError, DuplicateResourceError
 
-from waldur_site_agent_nextcloud.client import NextcloudClient, _bytes_to_gib, _gib_to_bytes
+from waldur_site_agent_nextcloud.client import (
+    NextcloudClient,
+    _bytes_to_gib,
+    _gib_to_bytes,
+    is_valid_uid,
+)
 from waldur_site_agent_nextcloud.exceptions import (
+    NextcloudAPIError,
     NextcloudError,
     NextcloudGroupError,
     NextcloudGroupFolderError,
@@ -70,6 +78,20 @@ class NextcloudBackend(backends.BaseBackend):
             "default_storage_quota_gb", 25
         )
         self.allow_resharing: bool = nextcloud_settings.get("allow_resharing", False)
+        self.preprovision_users: bool = nextcloud_settings.get("preprovision_users", False)
+        self.oidc_provider_id: int | None = None
+        if self.preprovision_users:
+            provider_id = nextcloud_settings.get("oidc_provider_id")
+            if provider_id is None:
+                raise ValueError(
+                    "Nextcloud setting preprovision_users requires oidc_provider_id "
+                    "(the numeric id from 'occ user_oidc:provider')"
+                )
+            self.oidc_provider_id = int(provider_id)
+        # Set once user_oidc's provider configuration has been read and found
+        # usable.  A failed check is not cached, so fixing the provider in
+        # Nextcloud takes effect on the next sync without restarting the agent.
+        self._oidc_provider_ok = False
         # Retry team fetch up to 4 times to handle the race where the create-order
         # event arrives before Waldur commits the initial team membership row.
         self.team_fetch_attempts: int = 4
@@ -81,10 +103,12 @@ class NextcloudBackend(backends.BaseBackend):
         )
 
         logger.info(
-            "Initialised Nextcloud backend for %s (group_prefix=%r, default_quota=%d GiB)",
+            "Initialised Nextcloud backend for %s "
+            "(group_prefix=%r, default_quota=%d GiB, preprovision_users=%s)",
             nextcloud_settings["nextcloud_url"],
             self.group_prefix,
             self.default_storage_quota_gb,
+            self.preprovision_users,
         )
 
     # ------------------------------------------------------------------
@@ -117,6 +141,61 @@ class NextcloudBackend(backends.BaseBackend):
             ):
                 return int(folder["id"])
         return None
+
+    def _check_oidc_provider(self) -> bool:
+        """Return True if accounts can be pre-provisioned for ``oidc_provider_id``.
+
+        user_oidc does not check the ``providerId`` it is given.  For an unknown
+        id, or with the provider's "unique user id" setting on, it creates the
+        account under a sha256 hash instead of the username.  An account the
+        agent cannot name is an account it cannot remove from the group again,
+        so pre-provisioning stops until the provider is fixed.
+
+        If the provider listing cannot be read (a user_oidc release without
+        the endpoint), the check passes with a warning and the uid comparison
+        in :meth:`add_users_to_resource` is the only guard.
+        """
+        if self._oidc_provider_ok or self.oidc_provider_id is None:
+            return self._oidc_provider_ok
+        if not isinstance(self.client, NextcloudClient):
+            return False
+        try:
+            provider = self.client.get_oidc_provider(self.oidc_provider_id)
+        except NextcloudAPIError as exc:
+            logger.warning(
+                "Cannot read user_oidc providers to check oidc_provider_id=%d (%s); "
+                "pre-provisioning without the check",
+                self.oidc_provider_id,
+                exc,
+            )
+            self._oidc_provider_ok = True
+            return True
+        if provider is None:
+            logger.error(
+                "oidc_provider_id=%d matches no user_oidc provider in Nextcloud; "
+                "not pre-provisioning users (see 'occ user_oidc:provider')",
+                self.oidc_provider_id,
+            )
+            return False
+        settings = provider.get("settings") or {}
+        if settings.get("uniqueUid"):
+            logger.error(
+                "user_oidc provider %s (id %d) has 'unique user id' on, so Nextcloud "
+                "uids are hashes, not usernames; not pre-provisioning users. Turn it "
+                "off: occ user_oidc:provider %s --unique-uid=0",
+                provider.get("identifier"),
+                self.oidc_provider_id,
+                provider.get("identifier"),
+            )
+            return False
+        logger.info(
+            "user_oidc provider %s (id %d) maps uid to %r; pre-provisioning enabled",
+            provider.get("identifier"),
+            self.oidc_provider_id,
+            settings.get("mappingUid"),
+        )
+        self._oidc_provider_ok = True
+        return True
 
     # ------------------------------------------------------------------
     # BaseBackend abstract methods
@@ -152,6 +231,12 @@ class NextcloudBackend(backends.BaseBackend):
         if alive and isinstance(self.client, NextcloudClient):
             folders = self.client.list_group_folders()
             logger.info("Existing group folders: %d", len(folders))
+
+        logger.info("Pre-provision users: %s", self.preprovision_users)
+        if alive and self.preprovision_users:
+            provider_ok = self._check_oidc_provider()
+            logger.info("user_oidc provider %s usable: %s", self.oidc_provider_id, provider_ok)
+            return provider_ok
 
         return alive
 
@@ -206,6 +291,38 @@ class NextcloudBackend(backends.BaseBackend):
         user_context: dict | None = None,
     ) -> None:
         """No-op — group and folder creation happens in create_resource."""
+
+    @staticmethod
+    def _team_profiles(
+        user_context: dict | None,
+    ) -> tuple[set[str], dict[str, str], dict[str, dict[str, str]]]:
+        """Return the team's offering usernames, emails and attributes.
+
+        Keyed by the offering username, the name membership sync uses and the
+        one the Nextcloud account must carry, not the Waldur username.  Members
+        without an offering user in state OK are left out; membership sync adds
+        them once they have one.
+        """
+        usernames: set[str] = set()
+        emails: dict[str, str] = {}
+        attributes: dict[str, dict[str, str]] = {}
+        for member in (user_context or {}).get("team") or []:
+            username = getattr(member, "offering_user_username", None)
+            if not isinstance(username, str) or not username:
+                continue
+            if getattr(member, "offering_user_state", None) != OfferingUserState.OK:
+                continue
+            usernames.add(username)
+            email = getattr(member, "email", None)
+            full_name = getattr(member, "full_name", None)
+            if isinstance(email, str) and email:
+                emails[username] = email
+            attributes[username] = {
+                key: value
+                for key, value in (("email", email), ("full_name", full_name))
+                if isinstance(value, str) and value
+            }
+        return usernames, emails, attributes
 
     def create_resource(
         self,
@@ -296,22 +413,22 @@ class NextcloudBackend(backends.BaseBackend):
 
         # Add project team members immediately so access is instant rather than
         # waiting for the next membership-sync poll cycle.
-        team_members = list((user_context or {}).get("team") or [])
+        usernames, user_emails, user_attributes = self._team_profiles(user_context)
         logger.info(
             "Team members at resource creation: count=%d, usernames=%s",
-            len(team_members),
-            [getattr(m, "username", None) for m in team_members],
+            len(usernames),
+            sorted(usernames),
         )
-        for member in team_members:
-            username = getattr(member, "username", None)
-            if username:
-                try:
-                    self.client.add_user_to_group(username, group_id)
-                except NextcloudGroupError as exc:
-                    logger.warning(
-                        "Failed to add team member %s to group %s at creation: %s",
-                        username, group_id, exc,
-                    )
+        # Same path as membership sync, so preprovision_users also covers the
+        # team at creation (otherwise Nextcloud answers OCS 103 for users who
+        # have not logged in yet).
+        if usernames:
+            self.add_users_to_resource(
+                waldur_resource,
+                usernames,
+                user_emails=user_emails,
+                user_attributes=user_attributes,
+            )
 
         return structures.BackendResourceInfo(
             backend_id=str(folder_id),
@@ -402,9 +519,10 @@ class NextcloudBackend(backends.BaseBackend):
     ) -> set[str]:
         """Add users to the Nextcloud group that controls folder access.
 
-        Users must already exist in Nextcloud (they are created automatically
-        on first login via Keycloak OIDC).  Usernames come from the
-        ``preferred_username`` claim configured in Nextcloud's OIDC provider.
+        When ``preprovision_users`` is enabled, creates the Nextcloud account
+        through user_oidc's provisioning API before adding the user to the
+        group.  This solves the race condition where a user purchases access
+        before their first OIDC login.
 
         Returns the set of usernames successfully added.
         """
@@ -412,8 +530,56 @@ class NextcloudBackend(backends.BaseBackend):
         if not isinstance(self.client, NextcloudClient):
             return set()
 
+        user_emails = kwargs.get("user_emails")
+        user_emails = user_emails if isinstance(user_emails, dict) else {}
+        user_attributes = kwargs.get("user_attributes")
+        user_attributes = user_attributes if isinstance(user_attributes, dict) else {}
+
+        preprovision = (
+            self.preprovision_users
+            and self.oidc_provider_id is not None
+            and bool(user_ids)
+            and self._check_oidc_provider()
+        )
         added: set[str] = set()
         for username in user_ids:
+            if not is_valid_uid(username):
+                logger.error(
+                    "Not adding %r to group %s: not a valid Nextcloud user id", username, group_id
+                )
+                continue
+            if preprovision and self.oidc_provider_id is not None:
+                attributes = user_attributes.get(username) or {}
+                email = str(user_emails.get(username) or attributes.get("email") or "")
+                display_name = str(attributes.get("full_name") or "")
+                try:
+                    uid = self.client.create_user(
+                        username,
+                        self.oidc_provider_id,
+                        email=email,
+                        display_name=display_name,
+                    )
+                except NextcloudAPIError as exc:
+                    logger.warning(
+                        "Failed to pre-provision user %s (%s); attempting group add anyway",
+                        username,
+                        exc,
+                    )
+                else:
+                    if uid != username:
+                        # Group access granted to this uid could never be
+                        # revoked: removal goes by username.
+                        logger.error(
+                            "user_oidc created the account for %s as %r, not as the "
+                            "username; check oidc_provider_id and turn off 'unique user "
+                            "id'. Not adding it to group %s. Remove the stray account "
+                            "with: occ user:delete %s",
+                            username,
+                            uid,
+                            group_id,
+                            uid,
+                        )
+                        continue
             try:
                 self.client.add_user_to_group(username, group_id)
                 added.add(username)
@@ -437,6 +603,13 @@ class NextcloudBackend(backends.BaseBackend):
 
         removed: list[str] = []
         for username in usernames:
+            if not is_valid_uid(username):
+                logger.error(
+                    "Not removing %r from group %s: not a valid Nextcloud user id",
+                    username,
+                    group_id,
+                )
+                continue
             try:
                 self.client.remove_user_from_group(username, group_id)
                 removed.append(username)
@@ -448,7 +621,7 @@ class NextcloudBackend(backends.BaseBackend):
         self,
         waldur_resource: WaldurResource,
         username: str,
-        **kwargs: str,
+        **kwargs: Any,
     ) -> bool:
         """Add a single user to the Nextcloud group.
 
@@ -457,7 +630,7 @@ class NextcloudBackend(backends.BaseBackend):
         always returns ``None`` for Nextcloud, so no OCS call is ever made.
         Delegate to the batch method which handles the OCS API call.
         """
-        return bool(self.add_users_to_resource(waldur_resource, {username}))
+        return bool(self.add_users_to_resource(waldur_resource, {username}, **kwargs))
 
     def remove_user(
         self,
