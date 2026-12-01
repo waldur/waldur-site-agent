@@ -18,7 +18,9 @@ VALID_SETTINGS: dict[str, Any] = {
     "admin_password": "s",
     "group_prefix": "waldur-",
     "default_storage_quota_gb": 25,
-    "allow_resharing": False
+    "allow_resharing": False,
+    "preprovision_users": True,
+    "oidc_provider_id": 1,
 }
 
 
@@ -69,3 +71,12 @@ def test_missing_required_key_is_reported(backend, caplog):
     with caplog.at_level(logging.WARNING):
         _load(settings, backend)
     assert any('admin_password' in m for m in _schema_warnings(caplog))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_preprovision_without_provider_id_is_reported(backend, caplog):
+    settings = copy.deepcopy(VALID_SETTINGS)
+    del settings["oidc_provider_id"]
+    with caplog.at_level(logging.WARNING):
+        _load(settings, backend)
+    assert any("oidc_provider_id" in w for w in _schema_warnings(caplog))

@@ -32,12 +32,58 @@ Nextcloud Group Folder. Login is via Keycloak OIDC.
 
 ## Prerequisites
 
+The [setup guide](docs/setup/index.md) walks through the whole integration — Keycloak client,
+Nextcloud, the Waldur offering and the agent — with screenshots.
+
 Install and enable in Nextcloud admin:
+
 - **User OIDC** app (`user_oidc`) — configure to point at your Keycloak realm
-- **Group Folders** app (`groupfolders`)
+- **Team folders** app (`groupfolders`, called Group Folders before Nextcloud 31)
 
 In the OIDC provider settings, set the user ID attribute to `preferred_username`
-(matches the Keycloak username that the site-agent uses when calling the OCS API).
+(matches the Keycloak username that the site-agent uses when calling the OCS API),
+and turn off "unique user id". With it on, `user_oidc` stores each user under a
+hash of the provider id and subject, and the usernames the agent sends match no one.
+
+The usernames the agent sends are the offering usernames, so the offering's username
+generation policy must produce the Keycloak `preferred_username` (usually "Waldur username"),
+and "Enable automatic creation of offering users" must be on.
+
+When `preprovision_users` is enabled, the agent creates accounts through
+`user_oidc`'s provisioning API (`POST /ocs/v2.php/apps/user_oidc/api/v1/user`,
+**user_oidc 6.1.0 or newer**), not core `POST /cloud/users`. The account belongs
+to the OIDC provider: no password (login cannot bypass the identity provider and
+its MFA), no welcome email, no password reset. The user's first OIDC login lands
+in the same account, because `user_oidc` looks users up by provider and uid claim
+value in both cases. Set `oidc_provider_id` to the provider's numeric id:
+
+```bash
+occ user_oidc:provider    # the "id" column of your Keycloak provider
+```
+
+`user_oidc` does not check that id: for an unknown provider, or with "unique user id"
+on, it creates the account under a sha256 hash, which the agent could add to the group
+but never remove again. The agent therefore reads the provider from user_oidc's admin
+listing before pre-provisioning and pre-provisions nobody while the provider is missing
+or has "unique user id" on (re-checked on every sync, so no restart is needed after the
+fix). If an account still comes back under another uid, it is not added to the group and
+the error names the stray account to delete. `waldur_site_diagnostics` runs the same check.
+
+With "unique user id" off, a Keycloak user whose username equals a local Nextcloud account
+logs in as that account. Turn off soft auto-provisioning, and with `preprovision_users`
+consider letting only the agent create accounts:
+
+```bash
+occ config:system:set user_oidc soft_auto_provision --value=false --type=boolean
+occ config:system:set user_oidc disable_account_creation --value=true --type=boolean
+```
+
+Until a user's first login, the display name and email of a pre-provisioned account are
+the ones Waldur holds; the login replaces them with the Keycloak claims mapped in the
+provider settings.
+
+The admin account in `admin_username` must be a Nextcloud admin (the provisioning
+endpoint and the provider listing are admin-only).
 
 ## Configuration example
 
@@ -64,6 +110,8 @@ offerings:
       group_prefix: "waldur-"          # prefix for auto-created groups
       default_storage_quota_gb: 25     # fallback if plan has no storage limit (GiB)
       allow_resharing: false           # allow users to reshare folder contents
+      preprovision_users: false        # create Nextcloud accounts before first login
+      oidc_provider_id: 1              # user_oidc provider id; required with preprovision_users
     backend_components:
       storage:
         # Quota values are in GiB (1 GiB = 1024³ bytes), consistent with how
@@ -84,6 +132,8 @@ offerings:
 | `group_prefix` | `"waldur-"` | Prefix prepended to every auto-created group name |
 | `default_storage_quota_gb` | `25` | Fallback quota (GiB) when the Waldur plan has no storage limit |
 | `allow_resharing` | `false` | If `false`, group members cannot reshare folder contents |
+| `preprovision_users` | `false` | Create accounts via user_oidc before the group add (purchase before first login) |
+| `oidc_provider_id` | — | user_oidc provider id (`occ user_oidc:provider`); required with `preprovision_users` |
 
 The agent does not expand `${VAR}` references in its configuration file; write the values
 in, or generate the file from a template at deploy time. The settings are validated by

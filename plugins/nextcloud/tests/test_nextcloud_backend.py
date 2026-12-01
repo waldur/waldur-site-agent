@@ -4,12 +4,14 @@ from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+from waldur_api_client.models.offering_user_state import OfferingUserState
 from waldur_api_client.models.resource import Resource as WaldurResource
 from waldur_site_agent.backend.exceptions import DuplicateResourceError
 
 from waldur_site_agent_nextcloud.backend import NextcloudBackend
 from waldur_site_agent_nextcloud.client import NextcloudClient, _gib_to_bytes
 from waldur_site_agent_nextcloud.exceptions import (
+    NextcloudAPIError,
     NextcloudGroupError,
     NextcloudGroupFolderError,
 )
@@ -47,6 +49,35 @@ def nextcloud_backend(nextcloud_settings, nextcloud_components):
         backend = NextcloudBackend(nextcloud_settings, nextcloud_components)
     backend.client = Mock(spec=NextcloudClient)
     return backend
+
+
+PROVIDER = {
+    "id": 3,
+    "identifier": "keycloak",
+    "settings": {"uniqueUid": False, "mappingUid": "preferred_username"},
+}
+
+
+@pytest.fixture
+def preprov_backend(nextcloud_settings, nextcloud_components):
+    nextcloud_settings["preprovision_users"] = True
+    nextcloud_settings["oidc_provider_id"] = 3
+    with patch("waldur_site_agent_nextcloud.backend.NextcloudClient"):
+        backend = NextcloudBackend(nextcloud_settings, nextcloud_components)
+    backend.client = Mock(spec=NextcloudClient)
+    backend.client.get_oidc_provider.return_value = PROVIDER
+    backend.client.create_user.side_effect = lambda username, *args, **kwargs: username
+    return backend
+
+
+def _member(waldur_username, offering_username, state=OfferingUserState.OK, **kwargs):
+    member = Mock()
+    member.username = waldur_username
+    member.offering_user_username = offering_username
+    member.offering_user_state = state
+    member.email = kwargs.get("email")
+    member.full_name = kwargs.get("full_name")
+    return member
 
 
 @pytest.fixture
@@ -219,6 +250,47 @@ class TestCreateResource:
 
         with pytest.raises(Exception):
             nextcloud_backend.create_resource(waldur_resource)
+
+
+    def test_team_at_creation_is_pre_provisioned(self, preprov_backend, waldur_resource):
+        preprov_backend.client.create_group_folder.return_value = 7
+        member = _member("dave@waldur", "dave", email="dave@example.org", full_name="Dave D")
+
+        preprov_backend.create_resource(waldur_resource, {"team": [member]})
+
+        preprov_backend.client.create_user.assert_called_once_with(
+            "dave", 3, email="dave@example.org", display_name="Dave D"
+        )
+        preprov_backend.client.add_user_to_group.assert_called_once_with("dave", GROUP_ID)
+
+    def test_team_at_creation_without_preprovision(self, nextcloud_backend, waldur_resource):
+        nextcloud_backend.client.create_group_folder.return_value = 7
+
+        nextcloud_backend.create_resource(waldur_resource, {"team": [_member("dave@w", "dave")]})
+
+        nextcloud_backend.client.create_user.assert_not_called()
+        nextcloud_backend.client.add_user_to_group.assert_called_once_with("dave", GROUP_ID)
+
+    @pytest.mark.parametrize(
+        ("offering_username", "state"),
+        [
+            (None, None),
+            ("", OfferingUserState.OK),
+            ("dave", OfferingUserState.CREATING),
+            ("dave", OfferingUserState.REQUESTED),
+        ],
+    )
+    def test_team_at_creation_skips_members_without_ok_offering_user(
+        self, preprov_backend, waldur_resource, offering_username, state
+    ):
+        """Waldur usernames are never sent: they need not be the Nextcloud uid."""
+        preprov_backend.client.create_group_folder.return_value = 7
+        member = _member("dave@waldur", offering_username, state)
+
+        preprov_backend.create_resource(waldur_resource, {"team": [member]})
+
+        preprov_backend.client.create_user.assert_not_called()
+        preprov_backend.client.add_user_to_group.assert_not_called()
 
 
 # ------------------------------------------------------------------
@@ -510,6 +582,139 @@ class TestUserManagement:
             waldur_resource, {"alice"}
         )
         assert removed == []
+
+    def test_preprovision_users_calls_create_user(self, preprov_backend, waldur_resource):
+        added = preprov_backend.add_users_to_resource(
+            waldur_resource,
+            {"alice"},
+            user_emails={"alice": "alice@example.com"},
+            user_attributes={"alice": {"full_name": "Alice A", "email": "alice@example.com"}},
+        )
+
+        assert added == {"alice"}
+        preprov_backend.client.create_user.assert_called_once_with(
+            "alice", 3, email="alice@example.com", display_name="Alice A"
+        )
+        preprov_backend.client.add_user_to_group.assert_called_once_with("alice", GROUP_ID)
+
+    def test_preprovision_users_continues_on_create_failure(self, preprov_backend, waldur_resource):
+        preprov_backend.client.create_user.side_effect = NextcloudAPIError("failed")
+
+        added = preprov_backend.add_users_to_resource(waldur_resource, {"alice"})
+
+        assert added == {"alice"}
+        preprov_backend.client.add_user_to_group.assert_called_once_with("alice", GROUP_ID)
+
+    def test_preprovision_refuses_uid_other_than_username(
+        self, preprov_backend, waldur_resource, caplog
+    ):
+        """A hashed uid in the group could never be removed again (removal goes by username)."""
+        preprov_backend.client.create_user.side_effect = None
+        preprov_backend.client.create_user.return_value = "5f2b9c"
+
+        added = preprov_backend.add_users_to_resource(waldur_resource, {"alice"})
+
+        assert added == set()
+        preprov_backend.client.add_user_to_group.assert_not_called()
+        assert "occ user:delete 5f2b9c" in caplog.text
+
+    @pytest.mark.parametrize(
+        "provider",
+        [None, {**PROVIDER, "settings": {"uniqueUid": True, "mappingUid": "sub"}}],
+        ids=["unknown-provider", "unique-uid-on"],
+    )
+    def test_preprovision_skipped_when_provider_unusable(
+        self, preprov_backend, waldur_resource, provider, caplog
+    ):
+        preprov_backend.client.get_oidc_provider.return_value = provider
+
+        preprov_backend.add_users_to_resource(waldur_resource, {"alice"})
+        preprov_backend.add_users_to_resource(waldur_resource, {"bob"})
+
+        preprov_backend.client.create_user.assert_not_called()
+        # Group add is still attempted: it works for users who already logged in.
+        assert preprov_backend.client.add_user_to_group.call_count == 2
+        # A failed check is re-run, so fixing Nextcloud needs no agent restart.
+        assert preprov_backend.client.get_oidc_provider.call_count == 2
+        assert "not pre-provisioning users" in caplog.text
+
+    def test_provider_check_is_cached_once_it_passes(self, preprov_backend, waldur_resource):
+        preprov_backend.add_users_to_resource(waldur_resource, {"alice"})
+        preprov_backend.add_users_to_resource(waldur_resource, {"bob"})
+
+        preprov_backend.client.get_oidc_provider.assert_called_once_with(3)
+        assert preprov_backend.client.create_user.call_count == 2
+
+    def test_provider_listing_unavailable_falls_back_to_uid_guard(
+        self, preprov_backend, waldur_resource
+    ):
+        preprov_backend.client.get_oidc_provider.side_effect = NextcloudAPIError("404")
+
+        added = preprov_backend.add_users_to_resource(waldur_resource, {"alice"})
+
+        assert added == {"alice"}
+        preprov_backend.client.create_user.assert_called_once()
+
+    def test_no_provider_check_for_empty_batch(self, preprov_backend, waldur_resource):
+        preprov_backend.add_users_to_resource(waldur_resource, set())
+        preprov_backend.client.get_oidc_provider.assert_not_called()
+
+    def test_invalid_uid_is_neither_provisioned_nor_added(self, preprov_backend, waldur_resource):
+        added = preprov_backend.add_users_to_resource(
+            waldur_resource, {"../groups/admin", "alice"}
+        )
+        assert added == {"alice"}
+        preprov_backend.client.create_user.assert_called_once()
+        preprov_backend.client.add_user_to_group.assert_called_once_with("alice", GROUP_ID)
+
+    def test_invalid_uid_is_not_removed(self, nextcloud_backend, waldur_resource):
+        removed = nextcloud_backend.remove_users_from_resource(waldur_resource, {"a/b"})
+        assert removed == []
+        nextcloud_backend.client.remove_user_from_group.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("provider", "expected"),
+        [(PROVIDER, True), (None, False)],
+    )
+    def test_diagnostics_checks_provider(self, preprov_backend, provider, expected):
+        preprov_backend.client.ping.return_value = True
+        preprov_backend.client.list_group_folders.return_value = []
+        preprov_backend.client.get_oidc_provider.return_value = provider
+
+        assert preprov_backend.diagnostics() is expected
+
+    def test_preprovision_requires_oidc_provider_id(self, nextcloud_settings, nextcloud_components):
+        nextcloud_settings["preprovision_users"] = True
+        with (
+            patch("waldur_site_agent_nextcloud.backend.NextcloudClient"),
+            pytest.raises(ValueError, match="oidc_provider_id"),
+        ):
+            NextcloudBackend(nextcloud_settings, nextcloud_components)
+
+    def test_preprovision_is_off_by_default(self, nextcloud_settings, nextcloud_components, waldur_resource):
+        with patch("waldur_site_agent_nextcloud.backend.NextcloudClient"):
+            backend = NextcloudBackend(nextcloud_settings, nextcloud_components)
+        backend.client = Mock(spec=NextcloudClient)
+
+        backend.add_users_to_resource(waldur_resource, {"alice"})
+
+        backend.client.create_user.assert_not_called()
+        backend.client.add_user_to_group.assert_called_once_with("alice", GROUP_ID)
+
+    def test_preprovision_disabled_skips_create_user(self, nextcloud_settings, nextcloud_components, waldur_resource):
+        nextcloud_settings["preprovision_users"] = False
+        with patch("waldur_site_agent_nextcloud.backend.NextcloudClient"):
+            backend = NextcloudBackend(nextcloud_settings, nextcloud_components)
+        backend.client = Mock(spec=NextcloudClient)
+
+        backend.add_users_to_resource(
+            waldur_resource,
+            {"alice"},
+            user_emails={"alice": "alice@example.com"},
+            user_attributes={"alice": {"full_name": "Alice A"}},
+        )
+        backend.client.create_user.assert_not_called()
+        backend.client.add_user_to_group.assert_called_once_with("alice", GROUP_ID)
 
 
 # ------------------------------------------------------------------
