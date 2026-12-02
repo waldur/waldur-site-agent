@@ -6,6 +6,7 @@ from unittest import mock
 
 import stomp.utils
 from waldur_api_client.models.observable_object_type_enum import ObservableObjectTypeEnum
+from waldur_api_client.models.resource_field_enum import ResourceFieldEnum
 
 from waldur_site_agent.common import structures
 from waldur_site_agent.event_processing.handlers import (
@@ -233,6 +234,25 @@ class TestAddUserToResources(unittest.TestCase):
         self.assertEqual(mock_backend.add_user.call_count, 2)
         mock_backend.add_user.assert_any_call(r1, "testuser", **{})
         mock_backend.add_user.assert_any_call(r2, "testuser", **{})
+
+    @mock.patch(
+        "waldur_site_agent.event_processing.handlers.marketplace_provider_resources_list"
+    )
+    @mock.patch("waldur_site_agent.event_processing.handlers.common_utils.get_backend_for_offering")
+    def test_fetches_limits_and_state_for_the_backend(self, mock_get_backend, mock_resources_list):
+        """Backends that size access from the resource (Nextcloud personal quota) need them."""
+        mock_get_backend.return_value = (mock.Mock(), "1.0")
+        mock_resources_list.sync_all.return_value = []
+
+        _add_user_to_resources(_make_offering(), "testuser", ["account-1"], mock.Mock())
+
+        fields = mock_resources_list.sync_all.call_args.kwargs["field"]
+        for field in (
+            ResourceFieldEnum.LIMITS,
+            ResourceFieldEnum.PAUSED,
+            ResourceFieldEnum.DOWNSCALED,
+        ):
+            self.assertIn(field, fields)
 
     @mock.patch(
         "waldur_site_agent.event_processing.handlers.marketplace_provider_resources_list"

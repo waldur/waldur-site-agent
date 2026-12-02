@@ -260,6 +260,74 @@ class NextcloudClient(BaseClient):
         logger.info("Pre-provisioned Nextcloud user %s (uid %s)", username, uid)
         return uid
 
+    def set_user_quota(self, username: str, quota: str) -> None:
+        """Set the personal storage quota of *username*.
+
+        Args:
+            username: Nextcloud user ID.
+            quota: Bytes as a string, or Nextcloud's ``"default"`` (the
+                instance default quota) or ``"none"`` (unlimited).
+
+        Raises:
+            NextcloudAPIError: If the user does not exist or the call fails.
+        """
+        response = self._make_request(
+            "PUT",
+            f"{self.ocs_base}/cloud/users/{_seg(username)}",
+            data={"key": "quota", "value": quota},
+        )
+        self._parse_ocs(response)
+        logger.info("Set quota of Nextcloud user %s to %s", username, quota)
+
+    def get_user_storage(self, username: str) -> tuple[int, int]:
+        """Return ``(used_bytes, quota_bytes)`` of the user's personal storage.
+
+        See :meth:`storage_of`.
+
+        Raises:
+            NextcloudAPIError: If the user does not exist or the call fails.
+        """
+        return self.storage_of(self.get_user(username) or {})
+
+    @staticmethod
+    def storage_of(user: dict) -> tuple[int, int]:
+        """Return ``(used_bytes, quota_bytes)`` from a user's details (:meth:`get_user`).
+
+        ``quota_bytes`` is negative when the user has no fixed quota.  Nextcloud
+        reports the quota of an account whose storage was never set up as a
+        string such as ``"none"``; that also counts as no fixed quota.
+        """
+        quota = (user.get("quota") if isinstance(user, dict) else None) or {}
+        if not isinstance(quota, dict):
+            return 0, -3
+
+        def as_int(value: object, default: int) -> int:
+            try:
+                return int(value)  # type: ignore[call-overload]
+            except (TypeError, ValueError):
+                return default
+
+        return as_int(quota.get("used"), 0), as_int(quota.get("quota"), -3)
+
+    def get_user_backend(self, username: str) -> str | None:
+        """Return the user backend that owns *username* (e.g. ``"user_oidc"``).
+
+        Returns ``None`` if the user does not exist.
+
+        Raises:
+            NextcloudAPIError: If existence could not be determined.
+        """
+        try:
+            data = self.get_user(username) or {}
+        except NextcloudAuthError:
+            raise
+        except NextcloudAPIError as exc:
+            if exc.ocs_statuscode in (404, 998):
+                return None
+            raise
+        backend = data.get("backend") if isinstance(data, dict) else None
+        return str(backend) if backend else None
+
     # ------------------------------------------------------------------
     # Group management
     # ------------------------------------------------------------------
@@ -302,6 +370,62 @@ class NextcloudClient(BaseClient):
                 f"Failed to create group {group_id}: {exc}"
             ) from exc
 
+    def set_group_displayname(self, group_id: str, displayname: str) -> None:
+        """Set the display name of *group_id*.
+
+        Raises:
+            NextcloudGroupError: On API failure.
+        """
+        try:
+            response = self._make_request(
+                "PUT",
+                f"{self.ocs_base}/cloud/groups/{_seg(group_id)}",
+                data={"key": "displayname", "value": displayname},
+            )
+            self._parse_ocs(response)
+        except NextcloudAPIError as exc:
+            raise NextcloudGroupError(
+                f"Failed to set the display name of group {group_id}: {exc}"
+            ) from exc
+
+    def get_group_displaynames(self, search: str) -> dict[str, str]:
+        """Return ``{group_id: display name}`` for the groups whose id contains *search*.
+
+        Raises:
+            NextcloudAPIError: If the groups cannot be read; callers that compute
+                quotas from the result must not take "could not read" for "none".
+        """
+        # Paged: Nextcloud answers HTTP 400 to a limit above its maximum (1000 is
+        # refused, 500 is not), so read in pages until one comes back short.
+        page = 100
+        result: dict[str, str] = {}
+        offset = 0
+        while True:
+            response = self._make_request(
+                "GET",
+                f"{self.ocs_base}/cloud/groups/details",
+                params={"search": search, "limit": page, "offset": offset},
+            )
+            data = self._parse_ocs(response) or {}
+            groups = data.get("groups", []) if isinstance(data, dict) else []
+            for g in groups:
+                if isinstance(g, dict) and g.get("id"):
+                    result[str(g["id"])] = str(g.get("displayname") or "")
+            if len(groups) < page:
+                return result
+            offset += page
+
+    def get_user_groups(self, username: str) -> list[str]:
+        """Return the groups *username* is a member of.
+
+        Raises:
+            NextcloudAPIError: If the user's groups cannot be read.
+        """
+        response = self._make_request("GET", f"{self.ocs_base}/cloud/users/{_seg(username)}/groups")
+        data = self._parse_ocs(response) or {}
+        groups = data.get("groups", []) if isinstance(data, dict) else []
+        return [str(g) for g in groups]
+
     def delete_group(self, group_id: str) -> None:
         """Delete a group.  No-ops if it does not exist.
 
@@ -336,6 +460,21 @@ class NextcloudClient(BaseClient):
         except NextcloudAPIError:
             logger.exception("Failed to list members of group %s", group_id)
             return []
+
+    def get_group_members(self, group_id: str) -> list[str]:
+        """Return the members of *group_id*, raising when they cannot be read.
+
+        Unlike :meth:`list_group_members`, a failure is not turned into an empty
+        list: callers that reset every member's quota must not take "could not
+        read" for "no members".
+
+        Raises:
+            NextcloudAPIError: If the group cannot be read.
+        """
+        response = self._make_request("GET", f"{self.ocs_base}/cloud/groups/{_seg(group_id)}")
+        data = self._parse_ocs(response) or {}
+        users = data.get("users", []) if isinstance(data, dict) else []
+        return [str(user) for user in users]
 
     def add_user_to_group(self, username: str, group_id: str) -> None:
         """Add *username* to *group_id*.

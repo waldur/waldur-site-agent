@@ -6,7 +6,8 @@ import httpx
 import pytest
 from waldur_api_client.models.offering_user_state import OfferingUserState
 from waldur_api_client.models.resource import Resource as WaldurResource
-from waldur_site_agent.backend.exceptions import DuplicateResourceError
+from waldur_api_client.types import UNSET
+from waldur_site_agent.backend.exceptions import BackendError, DuplicateResourceError
 
 from waldur_site_agent_nextcloud.backend import NextcloudBackend
 from waldur_site_agent_nextcloud.client import NextcloudClient, _gib_to_bytes
@@ -738,3 +739,767 @@ class TestMetadata:
     def test_returns_empty_dict_when_not_found(self, nextcloud_backend):
         nextcloud_backend.client.get_group_folder.side_effect = NextcloudGroupFolderError("gone")
         assert nextcloud_backend.get_resource_metadata("99") == {}
+
+
+# ------------------------------------------------------------------
+# Personal resource mode
+# ------------------------------------------------------------------
+
+PLAN_UUID = "11112222-3333-4444-5555-666677778888"
+PERSONAL_BACKEND_ID = f"personal:{GROUP_ID}"
+
+
+def _personal_backend(nextcloud_settings, nextcloud_components, **settings):
+    nextcloud_settings.setdefault("oidc_provider_id", 3)
+    nextcloud_settings.update(settings)
+    with patch("waldur_site_agent_nextcloud.backend.NextcloudClient"):
+        backend = NextcloudBackend(nextcloud_settings, nextcloud_components)
+    backend.client = Mock(spec=NextcloudClient)
+    backend.client.get_oidc_provider.return_value = PROVIDER
+    backend.client.get_user_backend.return_value = "user_oidc"
+    # The strict member read sees what the tests give list_group_members.
+    backend.client.get_group_members.side_effect = (
+        lambda group_id: backend.client.list_group_members(group_id)
+    )
+    # user_oidc returns the uid; it equals the username unless "unique user id" is on.
+    backend.client.create_user.side_effect = lambda username, *args, **kwargs: username
+    FakeNextcloud().install(backend.client)
+    return backend
+
+
+class FakeNextcloud:
+    """Groups, their display names (the ledger), members and quotas, in memory.
+
+    Wired into the Mock client so the additive quota is tested on outcomes
+    (what each user's quota ends up as), not on call order.
+    """
+
+    def __init__(self):
+        self.groups: dict[str, dict] = {}
+        self.quotas: dict[str, str] = {}
+
+    def install(self, client):
+        client.fake = self
+        client.create_group.side_effect = lambda g: self.groups.setdefault(
+            g, {"name": g, "members": set()}
+        )
+        client.group_exists.side_effect = lambda g: g in self.groups
+        client.delete_group.side_effect = lambda g: self.groups.pop(g, None)
+        client.set_group_displayname.side_effect = self._set_name
+        client.get_group_displaynames.side_effect = lambda search: {
+            g: v["name"] for g, v in self.groups.items() if search in g
+        }
+        client.get_user_groups.side_effect = lambda u: sorted(
+            g for g, v in self.groups.items() if u in v["members"]
+        )
+        client.add_user_to_group.side_effect = lambda u, g: self._group(g)["members"].add(u)
+        client.remove_user_from_group.side_effect = lambda u, g: self.groups[g]["members"].discard(u)
+        client.get_group_members.side_effect = lambda g: sorted(self._group(g)["members"])
+        client.list_group_members.side_effect = lambda g: sorted(
+            self.groups.get(g, {"members": set()})["members"]
+        )
+        client.set_user_quota.side_effect = lambda u, q: self.quotas.__setitem__(u, q)
+        client.get_user_storage.side_effect = lambda u: (
+            0, int(self.quotas[u]) if self.quotas.get(u, "").isdigit() else -3
+        )
+        # One read of the account: its backend (as the test sets get_user_backend)
+        # and its quota (as get_user_storage reports it).
+        client.get_user.side_effect = lambda u: {
+            "backend": client.get_user_backend(u),
+            "quota": {"used": 0, "quota": client.get_user_storage(u)[1]},
+        }
+
+    def _group(self, g):
+        # An existing resource's group exists in Nextcloud; tests need not seed it.
+        return self.groups.setdefault(g, {"name": g, "members": set()})
+
+    def _set_name(self, g, name):
+        self._group(g)["name"] = name
+
+    def seed(self, group_id, members=(), gib=40, state="active"):
+        """A personal group as an earlier run of the agent left it."""
+        name = NextcloudBackend._ledger_name(_gib_to_bytes(gib), state)
+        self.groups[group_id] = {"name": name, "members": set(members)}
+
+
+@pytest.fixture
+def personal_backend(nextcloud_settings, nextcloud_components):
+    return _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="personal")
+
+
+@pytest.fixture
+def new_resource(waldur_resource):
+    waldur_resource.backend_id = ""
+    waldur_resource.plan_uuid = None
+    waldur_resource.plan_name = None
+    return waldur_resource
+
+
+def _personal_member(username):
+    """A team member whose offering username equals the Waldur username."""
+    return _member(username, username, email=f"{username}@example.org", full_name=f"{username} Test")
+
+
+class TestResourceMode:
+    def test_default_is_group_folder(self, nextcloud_backend, new_resource):
+        assert nextcloud_backend._is_personal(new_resource) is False
+
+    def test_personal_mode_requires_oidc_provider_id(self, nextcloud_settings, nextcloud_components):
+        nextcloud_settings["resource_mode"] = "personal"
+        with (
+            patch("waldur_site_agent_nextcloud.backend.NextcloudClient"),
+            pytest.raises(ValueError, match="oidc_provider_id"),
+        ):
+            NextcloudBackend(nextcloud_settings, nextcloud_components)
+
+    def test_unknown_mode_is_rejected(self, nextcloud_settings, nextcloud_components):
+        with pytest.raises(ValueError, match="Unknown Nextcloud resource mode"):
+            _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="shared")
+
+    def test_plan_name_overrides_offering_mode(
+        self, nextcloud_settings, nextcloud_components, new_resource
+    ):
+        backend = _personal_backend(
+            nextcloud_settings, nextcloud_components, plan_resource_modes={"Free": "personal"}
+        )
+        new_resource.plan_name = "Free"
+        assert backend._is_personal(new_resource) is True
+        new_resource.plan_name = "Project folder"
+        assert backend._is_personal(new_resource) is False
+
+    def test_plan_uuid_matches_with_or_without_dashes(
+        self, nextcloud_settings, nextcloud_components, new_resource
+    ):
+        from uuid import UUID
+
+        new_resource.plan_uuid = UUID(PLAN_UUID)
+        for key in (PLAN_UUID, UUID(PLAN_UUID).hex):
+            backend = _personal_backend(
+                nextcloud_settings, nextcloud_components, plan_resource_modes={key: "personal"}
+            )
+            assert backend._is_personal(new_resource) is True
+
+    def test_existing_folder_stays_folder(self, personal_backend, waldur_resource):
+        waldur_resource.backend_id = "7"
+        assert personal_backend._is_personal(waldur_resource) is False
+
+    def test_existing_personal_stays_personal(self, nextcloud_backend, waldur_resource):
+        waldur_resource.backend_id = PERSONAL_BACKEND_ID
+        assert nextcloud_backend._is_personal(waldur_resource) is True
+
+
+GIB = _gib_to_bytes(1)
+OTHER_GROUP = "waldur-11112222-3333-4444-5555-666677778888"
+
+
+def _q(gib):
+    return str(_gib_to_bytes(gib))
+
+
+class TestPersonalCreate:
+    def test_creates_group_without_folder_and_records_the_share(
+        self, personal_backend, new_resource
+    ):
+        info = personal_backend.create_resource_with_id(new_resource, "ignored", {"team": []})
+        personal_backend.client.create_group_folder.assert_not_called()
+        personal_backend.client.list_group_folders.assert_not_called()
+        assert info.backend_id == PERSONAL_BACKEND_ID
+        assert info.limits == {"storage": 40}
+        fake = personal_backend.client.fake
+        assert fake.groups[GROUP_ID]["name"].endswith(f"(waldur: {_gib_to_bytes(40)} active)")
+
+    def test_creates_accounts_sets_quota_and_adds_members(self, personal_backend, new_resource):
+        fake = personal_backend.client.fake
+
+        def set_user_quota(username, quota):
+            if username == "bob":
+                raise NextcloudAPIError("quota rejected")
+            fake.quotas[username] = quota
+
+        personal_backend.client.set_user_quota.side_effect = set_user_quota
+        personal_backend.create_resource(
+            new_resource, {"team": [_personal_member("alice"), _personal_member("bob")]}
+        )
+        # preprovision_users is off, but a quota needs an account.
+        personal_backend.client.create_user.assert_any_call(
+            "alice", 3, email="alice@example.org", display_name="alice Test"
+        )
+        personal_backend.client.create_user.assert_any_call(
+            "bob", 3, email="bob@example.org", display_name="bob Test"
+        )
+        assert fake.quotas == {"alice": _q(40)}
+        # bob's quota failed: not in the group, so membership sync retries him.
+        assert fake.groups[GROUP_ID]["members"] == {"alice"}
+
+
+class TestPersonalAdditive:
+    """The quota is the base plus every personal share that covers the user."""
+
+    def test_shares_of_several_resources_add_up(self, personal_backend, personal_resource):
+        fake = personal_backend.client.fake
+        fake.seed(OTHER_GROUP, members={"alice"}, gib=10)
+
+        personal_backend.add_users_to_resource(personal_resource, {"alice"})
+
+        assert fake.quotas["alice"] == _q(50)
+
+    def test_base_quota_comes_first(self, nextcloud_settings, nextcloud_components, personal_resource):
+        backend = _personal_backend(
+            nextcloud_settings, nextcloud_components, resource_mode="personal",
+            personal_base_quota_gb=5,
+        )
+        backend.add_users_to_resource(personal_resource, {"alice"})
+        assert backend.client.fake.quotas["alice"] == _q(45)
+
+    def test_leaving_one_resource_keeps_the_others(self, personal_backend, personal_resource):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"}, gib=40)
+        fake.seed(OTHER_GROUP, members={"alice"}, gib=10)
+
+        assert personal_backend.remove_users_from_resource(personal_resource, {"alice"}) == ["alice"]
+
+        assert fake.quotas["alice"] == _q(10)
+        assert fake.groups[GROUP_ID]["members"] == set()
+
+    def test_leaving_the_last_resource_goes_back_to_the_default(
+        self, personal_backend, personal_resource
+    ):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"})
+
+        personal_backend.remove_users_from_resource(personal_resource, {"alice"})
+
+        assert fake.quotas["alice"] == "default"
+
+    def test_group_folder_groups_do_not_count(self, personal_backend, personal_resource):
+        fake = personal_backend.client.fake
+        fake.groups[OTHER_GROUP] = {"name": OTHER_GROUP, "members": {"alice"}}  # no ledger
+
+        personal_backend.add_users_to_resource(personal_resource, {"alice"})
+
+        assert fake.quotas["alice"] == _q(40)
+
+    def test_limit_change_reaches_every_member_with_their_other_shares(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice", "bob"}, gib=40)
+        fake.seed(OTHER_GROUP, members={"bob"}, gib=10)
+
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 100})
+
+        assert fake.quotas == {"alice": _q(100), "bob": _q(110)}
+        assert personal_backend.get_resource_limits(PERSONAL_BACKEND_ID) == {"storage": 100}
+        personal_backend.client.set_folder_quota.assert_not_called()
+
+    def test_pause_removes_only_this_share_and_restore_gives_it_back(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"}, gib=40)
+        fake.seed(OTHER_GROUP, members={"alice"}, gib=10)
+
+        assert personal_backend.pause_resource(PERSONAL_BACKEND_ID) is True
+        assert fake.quotas["alice"] == _q(10)
+
+        assert personal_backend.downscale_resource(PERSONAL_BACKEND_ID) is True
+        assert fake.quotas["alice"] == _q(11)
+
+        assert personal_backend.restore_resource(PERSONAL_BACKEND_ID) is True
+        assert fake.quotas["alice"] == _q(50)
+
+    def test_termination_removes_the_share_and_deletes_the_group(
+        self, personal_backend, personal_resource
+    ):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"}, gib=40)
+        fake.seed(OTHER_GROUP, members={"alice"}, gib=10)
+
+        personal_backend.delete_resource(personal_resource)
+
+        assert fake.quotas["alice"] == _q(10)
+        assert GROUP_ID not in fake.groups
+        personal_backend.client.delete_group_folder.assert_not_called()
+
+
+class TestPersonalReviewFixes:
+    def test_paused_shares_fall_back_to_the_default_not_to_zero(
+        self, nextcloud_settings, nextcloud_components
+    ):
+        """Base 0 and every share paused must not lock the user out of their space."""
+        backend = _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="personal")
+        backend.client.fake.seed(GROUP_ID, members={"alice"}, gib=10)
+        backend.pause_resource(PERSONAL_BACKEND_ID)
+        assert backend.client.fake.quotas["alice"] == "default"
+
+    @pytest.mark.parametrize(("base_gb", "quota"), [(0, "default"), (2, _q(2))])
+    def test_pause_never_gives_unlimited_with_removal_none(
+        self, nextcloud_settings, nextcloud_components, base_gb, quota
+    ):
+        """personal_quota_on_removal: none is for users with no share left, not paused ones."""
+        backend = _personal_backend(
+            nextcloud_settings,
+            nextcloud_components,
+            resource_mode="personal",
+            personal_quota_on_removal="none",
+            personal_base_quota_gb=base_gb,
+        )
+        backend.client.fake.seed(GROUP_ID, members={"alice"}, gib=10)
+        assert backend.pause_resource(PERSONAL_BACKEND_ID) is True
+        assert backend.client.fake.quotas["alice"] == quota
+
+    def test_diagnostics_warns_without_base_quota(
+        self, nextcloud_settings, nextcloud_components, caplog
+    ):
+        backend = _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="personal")
+        backend.ping = lambda *a, **k: False
+        with caplog.at_level("WARNING"):
+            backend.diagnostics()
+        assert "personal_base_quota_gb is not set" in caplog.text
+
+    def test_a_newer_share_from_waldur_reaches_existing_members(
+        self, personal_backend, personal_resource
+    ):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"}, gib=10)  # recorded: 10; Waldur says 40
+
+        personal_backend.add_users_to_resource(personal_resource, {"bob"})
+
+        assert fake.quotas == {"alice": _q(40), "bob": _q(40)}
+
+    def test_unchanged_share_does_not_recompute_existing_members(
+        self, personal_backend, personal_resource
+    ):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"}, gib=40)
+
+        personal_backend.add_users_to_resource(personal_resource, {"bob"})
+
+        assert fake.quotas == {"bob": _q(40)}
+
+    def test_state_change_without_a_recorded_share_returns_false(self, personal_backend, caplog):
+        personal_backend.client.fake.groups[GROUP_ID] = {"name": GROUP_ID, "members": {"alice"}}
+        assert personal_backend.pause_resource(PERSONAL_BACKEND_ID) is False
+        assert personal_backend.restore_resource(PERSONAL_BACKEND_ID) is False
+        assert "no recorded quota" in caplog.text
+
+    def test_ledgers_are_read_once_per_recompute(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={f"user{i}" for i in range(20)}, gib=10)
+
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 20})
+
+        prefix_reads = [
+            c for c in personal_backend.client.get_group_displaynames.call_args_list
+            if c.args == ("waldur-",)
+        ]
+        assert len(prefix_reads) == 1
+        assert set(fake.quotas.values()) == {_q(20)}
+
+
+class TestPersonalRateLimitBudget:
+    """Nextcloud allows 50 quota changes per 10 minutes for the agent's admin."""
+
+    def test_unchanged_quota_is_not_written_again(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={f"user{i}" for i in range(10)}, gib=10)
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 10})
+        writes = personal_backend.client.set_user_quota.call_count
+
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 10})
+
+        assert personal_backend.client.set_user_quota.call_count == writes
+
+    def test_default_is_always_written(self, personal_backend, personal_resource):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"})
+        personal_backend.remove_users_from_resource(personal_resource, {"alice"})
+        personal_backend.client.set_user_quota.assert_called_once_with("alice", "default")
+
+
+class TestPersonalUsage:
+    def test_pull_reports_members_used_bytes_and_the_ordered_share(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice", "bob"}, gib=40)
+        personal_backend.client.get_user_storage.side_effect = [
+            (_gib_to_bytes(1), _gib_to_bytes(40)),
+            (_gib_to_bytes(2), _gib_to_bytes(50)),
+        ]
+        info = personal_backend._pull_backend_resource(PERSONAL_BACKEND_ID)
+        assert info.users == ["alice", "bob"]
+        assert info.usage == {"TOTAL_ACCOUNT_USAGE": {"storage": 3.0}}
+        assert info.limits == {"storage": 40}
+        personal_backend.client.get_group_folder.assert_not_called()
+
+    def test_pull_returns_none_when_group_missing(self, personal_backend):
+        assert personal_backend._pull_backend_resource(PERSONAL_BACKEND_ID) is None
+
+    def test_usage_report_mixes_folders_and_personal(self, personal_backend):
+        personal_backend.client.fake.seed(GROUP_ID, members={"alice"})
+        personal_backend.client.get_folder_usage.return_value = _gib_to_bytes(5)
+        personal_backend.client.get_user_storage.side_effect = lambda u: (_gib_to_bytes(2), 0)
+        report = personal_backend._get_usage_report(["7", PERSONAL_BACKEND_ID])
+        assert report["7"] == {"TOTAL_ACCOUNT_USAGE": {"storage": 5.0}}
+        assert report[PERSONAL_BACKEND_ID] == {"TOTAL_ACCOUNT_USAGE": {"storage": 2.0}}
+
+    def test_storage_billed_is_the_ordered_share_times_members(
+        self, nextcloud_settings, nextcloud_components
+    ):
+        nextcloud_components["storage_billed"] = {
+            "measured_unit": "GB", "accounting_type": "usage", "label": "Storage billed",
+        }
+        backend = _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="personal")
+        backend.client.fake.seed(GROUP_ID, members={"alice", "bob", "carol"}, gib=10)
+
+        usage = backend._get_usage_report([PERSONAL_BACKEND_ID])[PERSONAL_BACKEND_ID]
+
+        assert usage["TOTAL_ACCOUNT_USAGE"]["storage_billed"] == 30.0
+
+    def test_unreadable_members_leave_the_resource_out_of_the_report(
+        self, nextcloud_settings, nextcloud_components
+    ):
+        """Billing must not count "could not read" as "no members"."""
+        nextcloud_components["storage_billed"] = {
+            "measured_unit": "GB", "accounting_type": "usage", "label": "Storage billed",
+        }
+        backend = _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="personal")
+        backend.client.fake.seed(GROUP_ID, members={"alice"}, gib=10)
+        backend.client.get_group_members.side_effect = NextcloudAPIError("down")
+
+        assert PERSONAL_BACKEND_ID not in backend._get_usage_report([PERSONAL_BACKEND_ID])
+
+    def test_no_recorded_share_reports_no_storage_billed(
+        self, nextcloud_settings, nextcloud_components
+    ):
+        nextcloud_components["storage_billed"] = {
+            "measured_unit": "GB", "accounting_type": "usage", "label": "Storage billed",
+        }
+        backend = _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="personal")
+        backend.client.fake.groups[GROUP_ID] = {"name": GROUP_ID, "members": {"alice"}}
+
+        usage = backend._get_usage_report([PERSONAL_BACKEND_ID])[PERSONAL_BACKEND_ID]
+
+        assert "storage_billed" not in usage["TOTAL_ACCOUNT_USAGE"]
+
+    def test_nothing_is_billed_while_paused(self, nextcloud_settings, nextcloud_components):
+        nextcloud_components["storage_billed"] = {
+            "measured_unit": "GB", "accounting_type": "usage", "label": "Storage billed",
+        }
+        backend = _personal_backend(nextcloud_settings, nextcloud_components, resource_mode="personal")
+        backend.client.fake.seed(GROUP_ID, members={"alice"}, gib=10, state="paused")
+
+        usage = backend._get_usage_report([PERSONAL_BACKEND_ID])[PERSONAL_BACKEND_ID]
+
+        assert usage["TOTAL_ACCOUNT_USAGE"]["storage_billed"] == 0.0
+
+
+class TestPersonalMembership:
+    def test_add_user_creates_account_with_profile(self, personal_backend, personal_resource):
+        added = personal_backend.add_users_to_resource(
+            personal_resource,
+            {"carol"},
+            user_emails={"carol": "carol@example.org"},
+            user_attributes={"carol": {"full_name": "Carol C"}},
+        )
+        assert added == {"carol"}
+        personal_backend.client.create_user.assert_called_once_with(
+            "carol", 3, email="carol@example.org", display_name="Carol C"
+        )
+
+    def test_add_user_whose_quota_fails_is_not_reported(self, personal_backend, personal_resource):
+        personal_backend.client.set_user_quota.side_effect = NextcloudAPIError("no user")
+        assert personal_backend.add_users_to_resource(personal_resource, {"carol"}) == set()
+        assert personal_backend.client.fake.groups[GROUP_ID]["members"] == set()
+
+    def test_folder_member_is_not_created_without_preprovision(
+        self, nextcloud_backend, waldur_resource
+    ):
+        nextcloud_backend.add_users_to_resource(waldur_resource, {"carol"})
+        nextcloud_backend.client.create_user.assert_not_called()
+        nextcloud_backend.client.set_user_quota.assert_not_called()
+
+    def test_remove_from_folder_keeps_quota(self, nextcloud_backend, waldur_resource):
+        nextcloud_backend.remove_users_from_resource(waldur_resource, {"alice"})
+        nextcloud_backend.client.set_user_quota.assert_not_called()
+
+
+# ------------------------------------------------------------------
+# Personal mode: review fixes
+# ------------------------------------------------------------------
+
+
+@pytest.fixture
+def personal_resource(waldur_resource):
+    waldur_resource.backend_id = PERSONAL_BACKEND_ID
+    waldur_resource.paused = False
+    waldur_resource.downscaled = False
+    return waldur_resource
+
+
+class TestPersonalQuotaSource:
+    def test_unfetched_limits_leave_the_user_for_membership_sync(
+        self, personal_backend, personal_resource
+    ):
+        """The offering-user event lists resources without limits; never guess the default."""
+        personal_resource.limits = UNSET
+
+        added = personal_backend.add_users_to_resource(personal_resource, {"alice"})
+
+        assert added == set()
+        personal_backend.client.set_user_quota.assert_not_called()
+
+    def test_unfetched_limits_use_the_recorded_share(self, personal_backend, personal_resource):
+        personal_backend.client.fake.seed(GROUP_ID, gib=8)
+        personal_resource.limits = UNSET
+
+        assert personal_backend.add_users_to_resource(personal_resource, {"alice"}) == {"alice"}
+
+        assert personal_backend.client.fake.quotas["alice"] == _q(8)
+
+    @pytest.mark.parametrize(("flag", "quota"), [("paused", "default"), ("downscaled", _q(1))])
+    def test_member_of_paused_or_downscaled_resource_gets_that_share(
+        self, personal_backend, personal_resource, flag, quota
+    ):
+        setattr(personal_resource, flag, True)
+
+        personal_backend.add_users_to_resource(personal_resource, {"alice"})
+
+        # A paused resource adds nothing: with no other share the user is back
+        # at Nextcloud's default, never below it.
+        assert personal_backend.client.fake.quotas["alice"] == quota
+
+
+class TestPersonalAccountOwnership:
+    def test_quota_is_not_set_on_an_account_of_another_backend(
+        self, personal_backend, personal_resource, caplog
+    ):
+        personal_backend.client.get_user_backend.return_value = "Database"
+
+        added = personal_backend.add_users_to_resource(personal_resource, {"alice"})
+
+        assert added == set()
+        personal_backend.client.set_user_quota.assert_not_called()
+        assert "belongs to backend 'Database'" in caplog.text
+
+    def test_quota_of_a_foreign_account_is_not_reset_on_removal(
+        self, personal_backend, personal_resource
+    ):
+        personal_backend.client.fake.seed(GROUP_ID, members={"alice"})
+        personal_backend.client.get_user_backend.return_value = "Database"
+
+        removed = personal_backend.remove_users_from_resource(personal_resource, {"alice"})
+
+        assert removed == ["alice"]
+        personal_backend.client.set_user_quota.assert_not_called()
+
+
+class TestPersonalRetries:
+    def test_failed_group_add_takes_the_share_back(self, personal_backend, personal_resource):
+        fake = personal_backend.client.fake
+        fake.seed(OTHER_GROUP, members={"alice"}, gib=10)
+        personal_backend.client.add_user_to_group.side_effect = NextcloudGroupError("down")
+
+        added = personal_backend.add_users_to_resource(personal_resource, {"alice"})
+
+        assert added == set()
+        assert [c.args for c in personal_backend.client.set_user_quota.call_args_list] == [
+            ("alice", _q(50)),
+            ("alice", _q(10)),
+        ]
+
+    def test_failed_reset_keeps_the_user_for_the_next_sync(
+        self, personal_backend, personal_resource
+    ):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"})
+        personal_backend.client.set_user_quota.side_effect = NextcloudAPIError("down")
+
+        removed = personal_backend.remove_users_from_resource(personal_resource, {"alice"})
+
+        assert removed == []
+        assert fake.groups[GROUP_ID]["members"] == {"alice"}
+
+    def test_unreadable_groups_keep_the_user_for_the_next_sync(
+        self, personal_backend, personal_resource
+    ):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"})
+        personal_backend.client.get_user_groups.side_effect = NextcloudAPIError("down")
+
+        assert personal_backend.remove_users_from_resource(personal_resource, {"alice"}) == []
+        personal_backend.client.set_user_quota.assert_not_called()
+
+    def test_termination_keeps_the_group_when_members_cannot_be_read(
+        self, personal_backend, personal_resource
+    ):
+        personal_backend.client.fake.seed(GROUP_ID)
+        personal_backend.client.get_group_members.side_effect = NextcloudAPIError("down")
+
+        with pytest.raises(BackendError, match="Cannot read members"):
+            personal_backend.delete_resource(personal_resource)
+
+        assert GROUP_ID in personal_backend.client.fake.groups
+
+    def test_termination_keeps_the_group_when_a_reset_fails(
+        self, personal_backend, personal_resource
+    ):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice", "bob"})
+
+        def set_user_quota(user, quota):
+            if user == "bob":
+                raise NextcloudAPIError("down")
+            fake.quotas[user] = quota
+
+        personal_backend.client.set_user_quota.side_effect = set_user_quota
+
+        with pytest.raises(BackendError, match="bob"):
+            personal_backend.delete_resource(personal_resource)
+
+        assert GROUP_ID in fake.groups
+
+
+class TestPersonalQuotaOnRemoval:
+    @pytest.mark.parametrize(("value", "expected"), [(None, "default"), ("none", "none"), (0, "0")])
+    def test_accepted_values(self, nextcloud_settings, nextcloud_components, value, expected):
+        settings = {} if value is None else {"personal_quota_on_removal": value}
+        backend = _personal_backend(
+            nextcloud_settings, nextcloud_components, resource_mode="personal", **settings
+        )
+        assert backend.personal_quota_on_removal == expected
+
+    @pytest.mark.parametrize("value", ["defualt", "-1", "5 GB"])
+    def test_rejected_values(self, nextcloud_settings, nextcloud_components, value):
+        with pytest.raises(ValueError, match="personal_quota_on_removal"):
+            _personal_backend(
+                nextcloud_settings,
+                nextcloud_components,
+                resource_mode="personal",
+                personal_quota_on_removal=value,
+            )
+
+
+def _billed_components(nextcloud_components, **extra):
+    nextcloud_components["storage_billed"] = {
+        "measured_unit": "GB", "accounting_type": "usage", "label": "Storage billed", **extra,
+    }
+    return nextcloud_components
+
+
+class TestStorageBilledAccrual:
+    """storage_billed is a level; the month's total must not be its last reading."""
+
+    def test_storage_billed_is_accrued_in_gb_days(self, nextcloud_settings, nextcloud_components):
+        backend = _personal_backend(
+            nextcloud_settings, _billed_components(nextcloud_components), resource_mode="personal"
+        )
+        assert backend.accrued_usage_components() == {"storage_billed": 86400}
+
+    def test_accrual_unit_hour(self, nextcloud_settings, nextcloud_components):
+        backend = _personal_backend(
+            nextcloud_settings,
+            _billed_components(nextcloud_components, accrual_unit="hour"),
+            resource_mode="personal",
+        )
+        assert backend.accrued_usage_components() == {"storage_billed": 3600}
+
+    def test_unknown_accrual_unit_is_refused(self, nextcloud_settings, nextcloud_components):
+        with pytest.raises(ValueError, match="accrual_unit"):
+            _personal_backend(
+                nextcloud_settings,
+                _billed_components(nextcloud_components, accrual_unit="month"),
+                resource_mode="personal",
+            )
+
+    def test_nothing_is_accrued_without_storage_billed(self, personal_backend):
+        assert personal_backend.accrued_usage_components() == {}
+
+
+class TestPersonalShareCommit:
+    """A new share is recorded only once every member has the quota it implies."""
+
+    def test_failed_limit_change_keeps_the_old_record_and_is_retried(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice", "bob"}, gib=10)
+
+        def set_user_quota(user, quota):
+            if user == "bob":
+                raise NextcloudAPIError("429")
+            fake.quotas[user] = quota
+
+        personal_backend.client.set_user_quota.side_effect = set_user_quota
+        with pytest.raises(BackendError, match="bob"):
+            personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 20})
+        assert personal_backend.get_resource_limits(PERSONAL_BACKEND_ID) == {"storage": 10}
+
+        personal_backend.client.set_user_quota.side_effect = (
+            lambda u, q: fake.quotas.__setitem__(u, q)
+        )
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 20})
+        assert fake.quotas == {"alice": _q(20), "bob": _q(20)}
+        assert personal_backend.get_resource_limits(PERSONAL_BACKEND_ID) == {"storage": 20}
+
+    def test_failed_pause_is_retried_by_the_next_status_sync(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"}, gib=10)
+        fake.seed(OTHER_GROUP, members={"alice"}, gib=5)
+        personal_backend.client.set_user_quota.side_effect = NextcloudAPIError("down")
+
+        assert personal_backend.pause_resource(PERSONAL_BACKEND_ID) is False
+        assert "active" in fake.groups[GROUP_ID]["name"]
+
+        personal_backend.client.set_user_quota.side_effect = (
+            lambda u, q: fake.quotas.__setitem__(u, q)
+        )
+        assert personal_backend.pause_resource(PERSONAL_BACKEND_ID) is True
+        assert fake.quotas["alice"] == _q(5)
+        assert "paused" in fake.groups[GROUP_ID]["name"]
+
+    def test_unchanged_record_is_not_written_again(self, personal_backend):
+        personal_backend.client.fake.seed(GROUP_ID, members={"alice"}, gib=10)
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 10})
+        personal_backend.client.set_group_displayname.assert_not_called()
+
+    def test_a_vanished_account_does_not_block_the_change(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice", "ghost"}, gib=10)
+        real_get_user = personal_backend.client.get_user.side_effect
+
+        def get_user(user):
+            if user == "ghost":
+                raise NextcloudAPIError("no such user", ocs_statuscode=404)
+            return real_get_user(user)
+
+        personal_backend.client.get_user.side_effect = get_user
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 20})
+
+        assert fake.quotas == {"alice": _q(20)}
+        assert personal_backend.get_resource_limits(PERSONAL_BACKEND_ID) == {"storage": 20}
+
+
+class TestPersonalSyncCost:
+    """Status sync and limit sync run on every cycle for every resource."""
+
+    def test_status_sync_leaves_a_share_already_in_that_state_alone(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice"}, gib=10)
+        fake.seed(OTHER_GROUP, members={"bob"}, gib=10, state="paused")
+        client = personal_backend.client
+
+        assert personal_backend.restore_resource(PERSONAL_BACKEND_ID) is True
+        assert personal_backend.pause_resource(f"personal:{OTHER_GROUP}") is True
+
+        client.get_group_members.assert_not_called()
+        client.get_user.assert_not_called()
+        client.set_group_displayname.assert_not_called()
+
+    def test_a_recompute_reads_each_member_once(self, personal_backend):
+        fake = personal_backend.client.fake
+        fake.seed(GROUP_ID, members={"alice", "bob"}, gib=10)
+        client = personal_backend.client
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 10})
+        client.reset_mock(return_value=False, side_effect=False)
+
+        personal_backend.set_resource_limits(PERSONAL_BACKEND_ID, {"storage": 10})
+
+        assert client.get_user.call_count == 2
+        # get_user_backend / get_user_storage run only inside the fake's get_user.
+        assert client.get_user_backend.call_count == 2
+        assert client.get_user_storage.call_count == 2
+        client.set_user_quota.assert_not_called()

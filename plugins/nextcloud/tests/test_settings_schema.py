@@ -80,3 +80,13 @@ def test_preprovision_without_provider_id_is_reported(backend, caplog):
     with caplog.at_level(logging.WARNING):
         _load(settings, backend)
     assert any("oidc_provider_id" in w for w in _schema_warnings(caplog))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("value", ["defualt", -1])
+def test_invalid_personal_quota_on_removal_is_reported(backend, value, caplog):
+    settings = copy.deepcopy(VALID_SETTINGS)
+    settings["personal_quota_on_removal"] = value
+    with caplog.at_level(logging.WARNING):
+        _load(settings, backend)
+    assert any("personal_quota_on_removal" in w for w in _schema_warnings(caplog))

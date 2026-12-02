@@ -512,3 +512,128 @@ def test_username_with_query_is_escaped(client):
 )
 def test_is_valid_uid(username, valid):
     assert is_valid_uid(username) is valid
+
+
+# ------------------------------------------------------------------
+# Personal quota
+# ------------------------------------------------------------------
+
+@respx.mock
+def test_set_user_quota_puts_quota_key(client):
+    route = respx.put(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(200, json=_ocs_ok())
+    )
+    client.set_user_quota("alice", str(_gib_to_bytes(50)))
+    assert route.called
+    body = route.calls.last.request.content.decode()
+    assert "key=quota" in body
+    assert f"value={_gib_to_bytes(50)}" in body
+
+
+@respx.mock
+def test_set_user_quota_raises_for_unknown_user(client):
+    respx.put(f"{OCS}/cloud/users/ghost").mock(
+        return_value=httpx.Response(200, json=_ocs_err(101, "user does not exist"))
+    )
+    with pytest.raises(NextcloudAPIError):
+        client.set_user_quota("ghost", "default")
+
+
+@respx.mock
+def test_get_user_storage_reads_used_and_quota(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(
+            200, json=_ocs_ok({"id": "alice", "quota": {"used": 1024, "quota": _gib_to_bytes(5)}})
+        )
+    )
+    assert client.get_user_storage("alice") == (1024, _gib_to_bytes(5))
+
+
+@respx.mock
+def test_get_user_storage_tolerates_an_unset_up_quota(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"id": "alice", "quota": {"quota": "none"}}))
+    )
+    assert client.get_user_storage("alice") == (0, -3)
+
+
+@respx.mock
+def test_get_group_members_raises_instead_of_returning_nobody(client):
+    respx.get(f"{OCS}/cloud/groups/g1").mock(return_value=httpx.Response(500, text="boom"))
+    with pytest.raises(NextcloudAPIError):
+        client.get_group_members("g1")
+    assert client.list_group_members("g1") == []  # the lenient variant is unchanged
+
+
+@respx.mock
+def test_get_user_backend(client):
+    alice = respx.get(f"{OCS}/cloud/users/alice").mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"id": "alice", "backend": "user_oidc"}))
+    )
+    respx.get(f"{OCS}/cloud/users/ghost").mock(
+        return_value=httpx.Response(404, json=_ocs_err(404, "User does not exist"))
+    )
+    assert client.get_user_backend("alice") == "user_oidc"
+    assert alice.call_count == 1  # one read, not an existence check and then a read
+    assert client.get_user_backend("ghost") is None
+
+
+@respx.mock
+def test_get_user_backend_raises_when_existence_is_unknown(client):
+    respx.get(f"{OCS}/cloud/users/alice").mock(return_value=httpx.Response(500, text="boom"))
+    with pytest.raises(NextcloudAPIError):
+        client.get_user_backend("alice")
+
+
+def test_storage_of_reads_the_quota_from_user_details():
+    assert NextcloudClient.storage_of({"quota": {"used": 5, "quota": 10}}) == (5, 10)
+    assert NextcloudClient.storage_of({"quota": {"quota": "none"}}) == (0, -3)
+    assert NextcloudClient.storage_of({}) == (0, -3)
+
+
+# ------------------------------------------------------------------
+# Personal storage ledger: group display names and a user's groups
+# ------------------------------------------------------------------
+
+
+@respx.mock
+def test_group_displaynames_are_read_in_pages(client):
+    """Nextcloud refuses a limit above its maximum, so the client pages at 100."""
+    page1 = [{"id": f"waldur-{i}", "displayname": f"d{i}"} for i in range(100)]
+    page2 = [{"id": "waldur-x", "displayname": "dx"}]
+    route = respx.get(f"{OCS}/cloud/groups/details").mock(
+        side_effect=[
+            httpx.Response(200, json=_ocs_ok({"groups": page1})),
+            httpx.Response(200, json=_ocs_ok({"groups": page2})),
+        ]
+    )
+    names = client.get_group_displaynames("waldur-")
+    assert len(names) == 101
+    assert names["waldur-x"] == "dx"
+    assert [dict(c.request.url.params)["offset"] for c in route.calls] == ["0", "100"]
+    assert {dict(c.request.url.params)["limit"] for c in route.calls} == {"100"}
+
+
+@respx.mock
+def test_group_displaynames_raise_when_unreadable(client):
+    respx.get(f"{OCS}/cloud/groups/details").mock(return_value=httpx.Response(500))
+    with pytest.raises(NextcloudAPIError):
+        client.get_group_displaynames("waldur-")
+
+
+@respx.mock
+def test_set_group_displayname(client):
+    route = respx.put(f"{OCS}/cloud/groups/waldur-a").mock(
+        return_value=httpx.Response(200, json=_ocs_ok())
+    )
+    client.set_group_displayname("waldur-a", "Personal storage 1 GiB per member")
+    body = route.calls.last.request.content.decode()
+    assert "key=displayname" in body
+
+
+@respx.mock
+def test_get_user_groups(client):
+    respx.get(f"{OCS}/cloud/users/alice/groups").mock(
+        return_value=httpx.Response(200, json=_ocs_ok({"groups": ["waldur-a", "admin"]}))
+    )
+    assert client.get_user_groups("alice") == ["waldur-a", "admin"]
