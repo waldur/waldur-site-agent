@@ -986,6 +986,11 @@ def _add_user_to_resources(
                 ResourceFieldEnum.UUID,
                 ResourceFieldEnum.BACKEND_ID,
                 ResourceFieldEnum.RESTRICT_MEMBER_ACCESS,
+                # Backends that size a member's access from the resource (the
+                # Nextcloud personal mode sets each member's quota) need these.
+                ResourceFieldEnum.LIMITS,
+                ResourceFieldEnum.PAUSED,
+                ResourceFieldEnum.DOWNSCALED,
             ],
         )
 
