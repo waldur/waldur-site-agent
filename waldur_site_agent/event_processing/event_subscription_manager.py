@@ -111,7 +111,7 @@ class EventSubscriptionManager:
         custom_stomp_ws_host: str | None = None,
         custom_stomp_ws_port: int | None = None,
         custom_stomp_ws_path: str | None = None,
-        on_queue_missing: Callable[[], None] | None = None,
+        on_queue_missing: Callable[[], object] | None = None,
     ) -> stomp.WSStompConnection:
         """Create the STOMP connection to the unified consumer queue.
 
@@ -122,7 +122,8 @@ class EventSubscriptionManager:
                 web_stomp directly instead of the nginx proxy).
             custom_stomp_ws_port: broker port override.
             custom_stomp_ws_path: broker WebSocket path override.
-            on_queue_missing: re-registers the queue when the broker reports it gone.
+            on_queue_missing: re-registers the queue when the broker reports it gone
+                or refuses the login; returns the registration.
 
         Returns:
             The constructed (not yet connected) STOMP connection.
@@ -202,8 +203,18 @@ class EventSubscriptionManager:
         On failure the connection is still usable: its listener and the event-mode
         watchdog keep reconnecting it.
         """
+        logger.info("Starting unified STOMP connection for queue %s", unified_queue.queue_name)
+        listener = connection.get_listener(WALDUR_LISTENER_NAME)
+        if isinstance(listener, WaldurListener):
+            # Through the listener's reconnect lock, so a connection the broker
+            # closes during startup is not reconnected by on_disconnected as well.
+            connected = listener.reconnect(max_retries=max_retries)
+            if connected:
+                logger.info(
+                    "Started unified STOMP connection for queue %s", unified_queue.queue_name
+                )
+            return connected
         try:
-            logger.info("Starting unified STOMP connection for queue %s", unified_queue.queue_name)
             connect_to_stomp_server(
                 connection,
                 unified_queue.rmq_username,

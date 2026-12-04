@@ -148,6 +148,8 @@ For operators deploying the agent:
 - [Configuration Validation](docs/configuration-validation.md) - what is checked on load, which errors
   stop the agent, and how to read them
 - [Deployment Guide](docs/deployment.md)
+- [Event Mode: Broker Failures and Recovery](docs/event-mode-broker-failures.md) - what the agent does
+  when RabbitMQ or its queue fails, how long recovery takes, and what it logs
 - [Upgrading Guide](docs/upgrading.md)
 - [Username Management](docs/offering-users.md)
 - [SLURM Usage Reporting Setup](docs/slurm-usage-reporting-setup.md)

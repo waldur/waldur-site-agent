@@ -366,6 +366,7 @@ class TestWatchdogSeesStuckHandlers(unittest.TestCase):
         mock_utils.offering_expects_target_consumers.return_value = False
         listener = mock.Mock()
         listener.reconnect_in_progress.return_value = False
+        listener.subscription_cancelled.return_value = False
         now = 1_700_000_000.0
         listener.handler_running_since.return_value = now - 301
         watchdog = self._watchdog(listener)

@@ -237,8 +237,9 @@ def _open_unified_consumer(
     """
     unified_queue = _register_queue(agent_identity_manager, agent_identity, object_types)
 
-    def register_queue_again() -> None:
-        _register_queue(agent_identity_manager, agent_identity, object_types)
+    def register_queue_again() -> common_structures.UnifiedQueue:
+        # Returned so the listener can pick up a new RabbitMQ user Waldur may issue.
+        return _register_queue(agent_identity_manager, agent_identity, object_types)
 
     event_subscription_manager = EventSubscriptionManager(
         offering,

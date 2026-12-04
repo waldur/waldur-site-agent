@@ -178,6 +178,9 @@ agent stops refreshing it while a STOMP consumer stays disconnected for longer t
 `WALDUR_SITE_AGENT_STOMP_UNHEALTHY_AFTER_MINUTES` (default 15), so the check fails about that
 long plus 300 seconds into a broker outage.
 
+What the agent recovers from on its own, and how long that takes, is described in
+[Event Mode: Broker Failures and Recovery](event-mode-broker-failures.md).
+
 ## Service Management
 
 ### Check Service Status

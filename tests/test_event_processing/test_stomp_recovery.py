@@ -8,6 +8,7 @@ Only what a restart can fix may withhold the liveness heartbeat.
 
 import contextlib
 import threading
+import time
 import unittest
 import uuid
 from unittest import mock
@@ -202,6 +203,33 @@ class TestStartupIsBounded(unittest.TestCase):
         self.assertIn((offering.name, offering.uuid), consumers_map)
 
 
+class TestStartupConnectHoldsTheReconnectLock(unittest.TestCase):
+    def test_connection_closed_during_startup_is_not_reconnected_twice(self):
+        offering = _offering()
+        connection = mock.Mock()
+        listener = WaldurListener(
+            connection, "q", "rmq-user", "p", mock.Mock(), offering, "ua"
+        )
+        connection.get_listener.return_value = listener
+        calls = []
+
+        def connect(*_args, **_kwargs):
+            calls.append(listener.reconnect_in_progress())
+            listener.on_disconnected()  # the broker closed the startup attempt
+            raise ConnectFailedException("Connection closed before it could be used")
+
+        manager = esm.EventSubscriptionManager.__new__(esm.EventSubscriptionManager)
+        manager.offering = offering
+        with mock.patch.object(listener_module, "connect_to_stomp_server", side_effect=connect):
+            started = manager.start_stomp_connection(
+                mock.Mock(queue_name="q", rmq_username="rmq-user"), connection, max_retries=3
+            )
+
+        self.assertFalse(started)
+        # One loop only, holding the lock: on_disconnected did not start another.
+        self.assertEqual(calls, [True])
+
+
 class TestOnlyRestartFixableFailuresWithholdLiveness(unittest.TestCase):
     def _failing_registration(self, status_code):
         return UnexpectedStatus(status_code, b"refused", httpx.URL("https://waldur/api/"))
@@ -356,15 +384,328 @@ class TestQueueNotFound(unittest.TestCase):
 
         self.assertTrue(reregistered.wait(timeout=2))
 
+    def test_rabbitmq_stomp_not_found_reregisters_the_queue(self):
+        # What RabbitMQ 4.x's STOMP plugin actually sends: lowercase ``not_found``.
+        reregistered = threading.Event()
+        listener = WaldurListener(
+            mock.Mock(), "q", "u", "p", mock.Mock(), mock.Mock(), "ua",
+            on_queue_missing=reregistered.set,
+        )
+
+        listener.on_error(
+            mock.Mock(headers={"message": "not_found"}, body="no queue 'q' in vhost '/'")
+        )
+
+        self.assertTrue(reregistered.wait(timeout=2))
+
     def test_other_errors_do_not_reregister(self):
         callback = mock.Mock()
         listener = WaldurListener(
             mock.Mock(), "q", "u", "p", mock.Mock(), mock.Mock(), "ua", on_queue_missing=callback
         )
 
-        listener.on_error(mock.Mock(headers={"message": "ACCESS_REFUSED"}, body=""))
+        listener.on_error(
+            mock.Mock(headers={"message": "Duplicated subscription identifier"}, body="")
+        )
 
         callback.assert_not_called()
+
+    def _listener(self, on_queue_missing, username="u"):
+        return WaldurListener(
+            mock.Mock(), "q", username, "p", mock.Mock(), mock.Mock(), "ua",
+            on_queue_missing=on_queue_missing,
+        )
+
+    def test_queue_on_a_stopped_node_is_not_registered_again(self):
+        # The queue exists; its node is down. Registering it cannot bring the node
+        # back, and a registration that fails half-way in Waldur can delete the
+        # agent's RabbitMQ user. Texts as sent by RabbitMQ 4.4 and 3.13.
+        callback = mock.Mock()
+        listener = self._listener(callback)
+        for frame in (
+            mock.Mock(
+                headers={"message": "not_found"},
+                body="queue 'q' in vhost '/' process is stopped by supervisor",
+            ),
+            mock.Mock(
+                headers={"message": "not_found"},
+                body="NOT_FOUND - queue 'q' in vhost '/' process is stopped by supervisor",
+            ),
+            mock.Mock(
+                headers={"message": "not_found"},
+                body="NOT_FOUND - home node 'rabbit@b' of durable queue 'q' in vhost '/' "
+                "is down or inaccessible",
+            ),
+        ):
+            listener.on_error(frame)
+
+        time.sleep(0.1)
+        callback.assert_not_called()
+
+    def test_refused_login_registers_the_queue_again(self):
+        # Waldur may have replaced the queue's RabbitMQ user; registering returns it.
+        reregistered = threading.Event()
+        listener = self._listener(reregistered.set)
+
+        listener.on_error(
+            mock.Mock(
+                headers={"message": "Bad CONNECT"},
+                body="Access refused for user 'u'",
+            )
+        )
+
+        self.assertTrue(reregistered.wait(timeout=2))
+
+    def test_new_rabbitmq_user_is_used_from_then_on(self):
+        listener = self._listener(
+            lambda: mock.Mock(rmq_username="new-user"), username="old-user"
+        )
+
+        with mock.patch.object(listener_module, "logger") as logger:
+            listener._reregister_queue()
+
+        self.assertEqual(listener.username, "new-user")
+        self.assertIn("new RabbitMQ user", logger.warning.call_args.args[0])
+
+    @mock.patch.object(listener_module.time, "sleep")
+    def test_retries_log_in_as_a_user_replaced_meanwhile(self, _sleep):
+        # The refused login starts the registration while the reconnect is already
+        # retrying: its next attempt must use the new user, not the one it began with.
+        connection = mock.Mock()
+        logins = []
+        connection.is_connected.side_effect = lambda: len(logins) == 2
+
+        def connect(user, password, **_kwargs):
+            logins.append(user)
+            if len(logins) == 1:
+                listener._reregister_queue()  # what on_error starts on Bad CONNECT
+                raise ConnectFailedException("Broker rejected the STOMP CONNECT")
+
+        connection.connect.side_effect = connect
+        listener = WaldurListener(
+            connection, "q", "old-user", "p", mock.Mock(), mock.Mock(), "ua",
+            on_queue_missing=lambda: mock.Mock(rmq_username="new-user"),
+        )
+
+        self.assertTrue(listener.reconnect(max_retries=3))
+
+        self.assertEqual(logins, ["old-user", "new-user"])
+
+    def test_registration_without_a_user_keeps_the_current_one(self):
+        for result in (None, mock.Mock(rmq_username=None), mock.Mock(rmq_username="u")):
+            listener = self._listener(lambda result=result: result)
+
+            listener._reregister_queue()
+
+            self.assertEqual(listener.username, "u")
+
+    def test_failed_registration_keeps_the_current_user(self):
+        listener = self._listener(mock.Mock(side_effect=RuntimeError("502")))
+
+        with mock.patch.object(listener_module, "logger") as logger:
+            listener._reregister_queue()
+
+        logger.exception.assert_called_once()
+        self.assertEqual(listener.username, "u")
+
+
+# The ERROR frame RabbitMQ's STOMP plugin sends when the broker cancels a consumer
+# (queue deleted, or its home node went down); the connection itself stays open.
+_SERVER_CANCEL_FRAME = mock.Mock(
+    headers={"message": "Server cancelled subscription", "subscription": "consumer_q"},
+    body=(
+        "The server has canceled a subscription.\n"
+        "No more messages will be delivered for \"id='consumer_q'\".\n"
+    ),
+)
+
+
+class TestServerCancelledSubscription(unittest.TestCase):
+    def _listener(self, connection=None, on_queue_missing=None):
+        return WaldurListener(
+            connection or mock.Mock(),
+            "consumer_q",
+            "u",
+            "p",
+            mock.Mock(),
+            mock.Mock(),
+            "ua",
+            on_queue_missing=on_queue_missing,
+        )
+
+    @staticmethod
+    def _receipt_of(connection):
+        return connection.subscribe.call_args.kwargs["headers"]["receipt"]
+
+    def test_cancel_subscribes_again_on_the_same_connection(self):
+        connection = mock.Mock()
+        listener = self._listener(connection)
+
+        listener.on_error(_SERVER_CANCEL_FRAME)
+
+        connection.subscribe.assert_called_once()
+        kwargs = connection.subscribe.call_args.kwargs
+        self.assertEqual(kwargs["destination"], "/amq/queue/consumer_q")
+        self.assertEqual(kwargs["id"], "consumer_q")
+        self.assertTrue(kwargs["headers"]["receipt"])
+        self.assertTrue(listener.subscription_cancelled())
+
+    def test_cancel_does_not_close_the_socket_from_another_thread(self):
+        # disconnect_socket() off the receiver thread runs the reconnect there and
+        # can leave stomp.py's notified_on_disconnect set, hiding the next drop.
+        connection = mock.Mock()
+        listener = self._listener(connection)
+
+        listener.on_error(_SERVER_CANCEL_FRAME)
+
+        connection.transport.disconnect_socket.assert_not_called()
+        connection.disconnect.assert_not_called()
+
+    def test_receipt_of_the_resubscribe_clears_the_cancel(self):
+        connection = mock.Mock()
+        listener = self._listener(connection)
+        listener.on_error(_SERVER_CANCEL_FRAME)
+
+        listener.on_receipt(mock.Mock(headers={"receipt-id": "something-else"}))
+        self.assertTrue(listener.subscription_cancelled())
+
+        listener.on_receipt(mock.Mock(headers={"receipt-id": self._receipt_of(connection)}))
+        self.assertFalse(listener.subscription_cancelled())
+
+    def test_unconfirmed_resubscribe_is_not_repeated_too_soon(self):
+        connection = mock.Mock()
+        listener = self._listener(connection)
+        clock = {"now": 100.0}
+        with mock.patch.object(listener_module.time, "monotonic", lambda: clock["now"]):
+            listener.on_error(_SERVER_CANCEL_FRAME)
+            listener.resubscribe()
+            self.assertEqual(connection.subscribe.call_count, 1)
+
+            clock["now"] += listener_module.RESUBSCRIBE_RECEIPT_TIMEOUT + 1
+            listener.resubscribe()
+
+        self.assertEqual(connection.subscribe.call_count, 2)
+
+    def test_resubscribe_does_nothing_while_subscribed(self):
+        connection = mock.Mock()
+        listener = self._listener(connection)
+
+        listener.resubscribe()
+
+        connection.subscribe.assert_not_called()
+
+    def test_a_failing_resubscribe_is_logged_not_raised(self):
+        connection = mock.Mock()
+        connection.subscribe.side_effect = OSError("socket gone")
+        listener = self._listener(connection)
+
+        listener.on_error(_SERVER_CANCEL_FRAME)
+
+        self.assertTrue(listener.subscription_cancelled())
+
+    def test_cancel_does_not_reregister_the_queue(self):
+        # Re-registration is left to the not_found the resubscribe gets if the
+        # queue really is gone; a node restart needs no new registration.
+        callback = mock.Mock()
+        listener = self._listener(on_queue_missing=callback)
+
+        listener.on_error(_SERVER_CANCEL_FRAME)
+
+        callback.assert_not_called()
+
+    def test_messages_of_the_cancelled_subscription_are_not_acked(self):
+        connection = mock.Mock()
+        listener = self._listener(connection)
+        generation = listener._connection_generation
+
+        listener.on_error(_SERVER_CANCEL_FRAME)
+        listener._ack(generation, mock.Mock(headers={"ack": "a-1"}))
+
+        connection.ack.assert_not_called()
+
+    def test_connected_subscribes_again_and_clears_the_cancel(self):
+        connection = mock.Mock()
+        listener = self._listener(connection)
+        listener.on_error(_SERVER_CANCEL_FRAME)
+        connection.subscribe.reset_mock()
+
+        listener.on_connected(mock.Mock())
+
+        connection.subscribe.assert_called_once()
+        self.assertNotIn("receipt", connection.subscribe.call_args.kwargs["headers"])
+        self.assertFalse(listener.subscription_cancelled())
+
+    def test_other_errors_do_not_subscribe_again(self):
+        connection = mock.Mock()
+        listener = self._listener(connection)
+
+        listener.on_error(mock.Mock(headers={"message": "ACCESS_REFUSED"}, body=""))
+
+        connection.subscribe.assert_not_called()
+        self.assertFalse(listener.subscription_cancelled())
+
+
+class TestWatchdogCancelledSubscription(unittest.TestCase):
+    def _setup(self):
+        offering = _offering()
+        connection = _FakeConnection()
+        connection.connected = True
+        connection.subscribe = mock.Mock()
+        listener = WaldurListener(connection, "consumer_q", "u", "p", mock.Mock(), offering, "ua")
+        connection.set_listener(WALDUR_LISTENER_NAME, listener)
+        consumers_map = {
+            (offering.name, offering.uuid): [
+                (connection, mock.Mock(queue_name="consumer_q"), offering)
+            ]
+        }
+        return offering, connection, listener, consumers_map
+
+    def test_unconfirmed_resubscribe_is_sent_again_and_fails_liveness(self):
+        offering, connection, listener, consumers_map = self._setup()
+        # The cancel happened and the SUBSCRIBE sent then was never confirmed.
+        listener._subscription_cancelled.set()
+        with mock.patch.object(listener, "resubscribe") as resubscribe, _Stack().active():
+            watchdog = _watchdog(consumers_map, [offering])
+            results = [watchdog.check(1000.0 + TICK * i) for i in range(10)]
+
+        resubscribe.assert_called()
+        connection.transport.disconnect_socket.assert_not_called()
+        self.assertTrue(results[0])
+        self.assertFalse(results[-1])
+
+    def test_watchdog_resubscribe_sends_a_frame_and_returns(self):
+        offering, connection, listener, consumers_map = self._setup()
+        listener._subscription_cancelled.set()
+        with _Stack().active():
+            _watchdog(consumers_map, [offering]).check(1000.0)
+
+        connection.subscribe.assert_called_once()
+        connection.transport.disconnect_socket.assert_not_called()
+
+    def test_consumer_recovers_once_the_resubscribe_is_confirmed(self):
+        offering, connection, listener, consumers_map = self._setup()
+        listener._subscription_cancelled.set()
+        with _Stack().active():
+            watchdog = _watchdog(consumers_map, [offering])
+            for i in range(10):
+                watchdog.check(1000.0 + TICK * i)
+            receipt = connection.subscribe.call_args.kwargs["headers"]["receipt"]
+            listener.on_receipt(mock.Mock(headers={"receipt-id": receipt}))
+            results = [watchdog.check(1000.0 + TICK * i) for i in range(10, 13)]
+
+        self.assertTrue(results[-1])
+
+    def test_cancelled_consumer_is_left_to_a_reconnect_in_progress(self):
+        offering, connection, listener, consumers_map = self._setup()
+        listener._subscription_cancelled.set()
+        listener._reconnect_lock.acquire()
+        try:
+            with mock.patch.object(listener, "resubscribe") as resubscribe, _Stack().active():
+                _watchdog(consumers_map, [offering]).check(1000.0)
+        finally:
+            listener._reconnect_lock.release()
+
+        resubscribe.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +769,28 @@ class TestConnectTimeout(unittest.TestCase):
                 )
 
         self.assertLess(clock["now"], 60.0)
+
+    def test_connection_closed_after_connected_fails_fast(self):
+        # SUBSCRIBE not_found: the broker closes the connection a few ms after
+        # CONNECTED, between two polls. Waiting the full timeout would stall every
+        # retry; closing the socket from here would run stomp.py's disconnect
+        # notification off the receiver thread.
+        connection = mock.Mock()
+        connection.is_connected.return_value = False
+        connection.transport.connection_error = False
+        connection.transport.running = False
+        clock = {"now": 0.0}
+
+        def fake_sleep(seconds):
+            clock["now"] += seconds
+
+        with mock.patch.object(listener_module.time, "monotonic", lambda: clock["now"]), \
+                mock.patch.object(listener_module.time, "sleep", side_effect=fake_sleep):
+            with self.assertRaises(ConnectFailedException):
+                listener_module._wait_until_connected(connection, 30.0)
+
+        self.assertEqual(clock["now"], 0.0)
+        connection.transport.disconnect_socket.assert_not_called()
 
     @mock.patch.object(esm.stomp, "WSStompConnection")
     def test_websocket_connect_has_a_socket_timeout(self, ws_connection):
