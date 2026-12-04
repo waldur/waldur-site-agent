@@ -350,9 +350,19 @@ Limits no PAT scope can lift:
   validates the JWT through token introspection (`OIDC_INTROSPECTION_URL`, `OIDC_CLIENT_ID`,
   `OIDC_CLIENT_SECRET` and `OIDC_USER_FIELD` in Waldur's settings); the user it resolves to needs
   the same role as a token user. `global_proxy` and `verify_ssl` also apply to the token request.
-- **Limitation**: OIDC-only offerings cannot use STOMP event processing. RabbitMQ authenticates the
-  STOMP session with the static API token, so `stomp_enabled: true` without `waldur_api_token`
-  fails configuration validation. Use polling mode, or keep a static token for event processing.
+- **Limitation**: OIDC-only offerings cannot use STOMP event processing, so `stomp_enabled: true`
+  without `waldur_api_token` fails configuration validation. Use polling mode, or set a Personal
+  Access Token as `waldur_api_token` for event processing (it takes precedence over the OIDC
+  settings).
+
+  The reason is how the broker password is set. When the agent registers its event queue, Waldur
+  creates a RabbitMQ user for it and sets that user's password to a credential the agent is
+  assumed to hold already: the PAT it called with, or otherwise the account's legacy API token.
+  The registration response does not return the password. The agent then logs in to STOMP with
+  its `waldur_api_token`. An agent that authenticated with an OIDC JWT has no PAT, so the broker
+  password becomes a legacy token it never sees, and the login is refused. The JWT itself cannot
+  serve as the password: RabbitMQ stores a fixed password, set only at registration, while the JWT
+  expires within minutes and the STOMP connection lives for hours and reconnects on its own.
 
 ```yaml
 offerings:
@@ -610,7 +620,8 @@ for <offering>` for it, and `report` stops the whole process with the same error
 - **Type**: Boolean
 - **Default**: `false`
 - **Description**: Enable STOMP-based event processing
-- **Requires**: `waldur_api_token` (OIDC-only offerings cannot authenticate the STOMP session)
+- **Requires**: `waldur_api_token`, preferably a Personal Access Token. OIDC-only offerings cannot
+  authenticate the STOMP session; see [OIDC client credentials](#oidc-client-credentials-oidc_token_url-oidc_client_id-oidc_client_secret)
 
 #### `stomp_membership_sync_enabled`
 
