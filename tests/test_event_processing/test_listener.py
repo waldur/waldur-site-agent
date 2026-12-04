@@ -7,6 +7,7 @@ from unittest import mock
 
 from stomp.exception import ConnectFailedException, StompException
 
+from waldur_site_agent.event_processing import listener as listener_module
 from waldur_site_agent.event_processing.listener import (
     BACKOFF_FACTOR,
     BACKOFF_INITIAL,
@@ -124,6 +125,8 @@ class TestConnectToStompServer(unittest.TestCase):
             connect_to_stomp_server(conn, "user", "pass", max_retries=3)
 
         self.assertEqual(conn.connect.call_count, 3)
+        # No backoff after the last attempt: nobody would use it.
+        self.assertEqual(mock_sleep.call_count, 2)
 
     def test_skip_if_already_connected(self):
         """Should return immediately if already connected."""
@@ -185,11 +188,13 @@ class TestWaldurListenerOnDisconnected(unittest.TestCase):
 
         mock_connect.assert_called_once_with(
             listener.conn,
-            "user",
+            mock.ANY,
             "pass",
             max_retries=RECONNECT_MAX_RETRIES,
             connect_timeout=CONNECT_TIMEOUT,
         )
+        # The username is read on every attempt, so a replaced user is picked up.
+        self.assertEqual(mock_connect.call_args.args[1](), "user")
 
     @mock.patch("waldur_site_agent.event_processing.listener.connect_to_stomp_server")
     def test_concurrent_disconnects_only_trigger_one_reconnect(self, mock_connect):
@@ -219,6 +224,95 @@ class TestWaldurListenerOnDisconnected(unittest.TestCase):
 
         # Only one call to connect_to_stomp_server
         mock_connect.assert_called_once()
+
+    @mock.patch("waldur_site_agent.event_processing.listener.time.sleep")
+    @mock.patch("waldur_site_agent.event_processing.listener.connect_to_stomp_server")
+    def test_connections_closed_soon_after_connected_back_off(self, mock_connect, sleep):
+        """SUBSCRIBE refused (queue's node down): every CONNECT succeeds and dies.
+
+        Each such connection waits longer before the next reconnect, instead of
+        reconnecting (and re-registering the queue) every second.
+        """
+        listener = self._make_listener()
+        clock = {"now": 1000.0}
+        with mock.patch.object(listener_module.time, "monotonic", lambda: clock["now"]), \
+                mock.patch.object(listener_module.random, "random", return_value=0.0):
+            for _ in range(4):
+                listener.on_connected(mock.Mock())
+                clock["now"] += 0.01
+                listener.on_disconnected()
+
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1.0, 2.0, 4.0, 8.0])
+        self.assertEqual(mock_connect.call_count, 4)
+
+    @mock.patch("waldur_site_agent.event_processing.listener.time.sleep")
+    @mock.patch("waldur_site_agent.event_processing.listener.connect_to_stomp_server")
+    def test_long_lived_connection_reconnects_at_once(self, mock_connect, sleep):
+        """A connection that lived past the window reconnects without waiting."""
+        listener = self._make_listener()
+        clock = {"now": 1000.0}
+        with mock.patch.object(listener_module.time, "monotonic", lambda: clock["now"]):
+            listener.on_connected(mock.Mock())
+            clock["now"] += 0.01
+            listener.on_disconnected()  # short-lived: waits
+            listener.on_connected(mock.Mock())
+            clock["now"] += listener_module.SHORT_LIVED_CONNECTION + 1
+            sleep.reset_mock()
+            listener.on_disconnected()
+
+        sleep.assert_not_called()
+        self.assertEqual(listener._short_lived_connections, 0)
+
+    @mock.patch("waldur_site_agent.event_processing.listener.time.sleep")
+    def test_close_seen_before_the_lock_is_released_still_reconnects(self, sleep):
+        """CONNECTED counted as success, but the broker closed the connection (SUBSCRIBE
+        refused) before the reconnect let go of its lock: on_disconnected skipped it,
+        so the reconnect itself must go again instead of reporting success."""
+        listener = self._make_listener()
+        state = {"connected": False}
+        listener.conn.is_connected.side_effect = lambda: state["connected"]
+        attempts = []
+
+        def connect(*_args, **_kwargs):
+            attempts.append(1)
+            listener.on_connected(mock.Mock())
+            if len(attempts) == 1:
+                listener.on_disconnected()  # closed while the lock is held
+            else:
+                state["connected"] = True
+
+        with mock.patch.object(listener_module, "connect_to_stomp_server", side_effect=connect):
+            self.assertTrue(listener.reconnect(max_retries=10))
+
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(sleep.call_count, 1)  # the short-lived backoff before the second
+        self.assertFalse(listener.reconnect_in_progress())
+
+    @mock.patch("waldur_site_agent.event_processing.listener.time.sleep")
+    def test_disconnect_during_a_reconnect_is_left_to_its_loop(self, sleep):
+        """An attempt closed right after CONNECTED, inside a running reconnect loop:
+        that loop retries with its own backoff, so no second reconnect and no
+        short-lived backoff that would never be used."""
+        listener = self._make_listener()
+        nested = []
+
+        def connect(*_args, **_kwargs):
+            listener.on_connected(mock.Mock())
+            listener.on_disconnected()  # the broker closed this attempt
+            nested.append(listener.reconnect_in_progress())
+
+        with mock.patch.object(
+            listener_module, "connect_to_stomp_server", side_effect=connect
+        ) as mock_connect, mock.patch.object(listener_module, "logger") as logger:
+            listener.on_disconnected()
+
+        self.assertEqual(mock_connect.call_count, 1)
+        self.assertEqual(nested, [True])
+        sleep.assert_not_called()
+        self.assertEqual(listener._short_lived_connections, 0)
+        self.assertNotIn(
+            "after CONNECTED", " ".join(str(c.args[0]) for c in logger.warning.call_args_list)
+        )
 
     @mock.patch("waldur_site_agent.event_processing.listener.connect_to_stomp_server")
     def test_failure_is_caught_not_raised(self, mock_connect):

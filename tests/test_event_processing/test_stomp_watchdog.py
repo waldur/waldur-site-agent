@@ -112,7 +112,7 @@ class TestReconnectAfterListenerGaveUp(_LoopTestCase):
         mock_connect.assert_called()
         args = mock_connect.call_args[0]
         self.assertIs(args[0], conn)
-        self.assertEqual(args[1:3], ("rmq-user", "rmq-pass"))
+        self.assertEqual((args[1](), args[2]), ("rmq-user", "rmq-pass"))
 
     @mock.patch("waldur_site_agent.event_processing.listener.connect_to_stomp_server")
     def test_connected_consumer_is_left_alone(self, mock_connect):

@@ -60,12 +60,51 @@ RabbitMQ when the connection drops, so it is redelivered after the reconnect.
 Every frame is tagged with the connection it arrived on. When that connection is
 gone, the worker skips frames it has not started — the broker redelivers them on
 the new connection — and never acks with an id from the old connection.
+
+Server-cancelled subscriptions
+------------------------------
+RabbitMQ cancels a consumer when its queue is deleted, or when the node hosting
+a classic queue goes down while the consumer is attached through another node
+(e.g. a rolling broker restart). The STOMP plugin reports this with an ERROR
+frame whose ``message`` is ``Server cancelled subscription`` and keeps the
+connection open, so the agent would stay connected, subscribed to nothing, and
+look healthy.
+
+The listener sends SUBSCRIBE again on the same connection, with a receipt; the
+RECEIPT confirms it. If the queue is still unavailable the broker answers
+``not_found`` and closes the connection itself, so recovery runs through the
+usual ``on_disconnected`` reconnect (and a missing queue is re-registered).
+While the queue stays unavailable every CONNECT succeeds and the SUBSCRIBE fails
+a few milliseconds later, so connections that short-lived are paced with a
+growing backoff (``SHORT_LIVED_CONNECTION``) rather than retried at once.
+
+The socket is deliberately not closed from another thread: stomp.py's
+``disconnect_socket()`` fires ``on_disconnected`` on the calling thread and sets
+``notified_on_disconnect``, which only a receiver thread resets. Called anywhere
+else it runs the whole reconnect there, and can leave the flag set so stomp.py
+silently skips ``on_disconnected`` for the next real disconnect.
+
+The watchdog counts a connected consumer without a subscription as down and
+sends the SUBSCRIBE again if the first one was not confirmed.
+
+Queue re-registration
+---------------------
+The queue is registered again through the Waldur API only when that can help:
+when the broker says it does not exist (``not_found`` … ``no queue``), and when it
+refuses the agent's login (``Bad CONNECT`` / ``Access refused``), since Waldur
+may have replaced the queue's RabbitMQ user. A queue that exists but whose node is
+down (``process is stopped by supervisor``, ``down or inaccessible``) is not
+registered again: that cannot bring the node back, and a registration that fails
+half-way on the Waldur side can remove the agent's RabbitMQ user. When Waldur
+answers with a different RabbitMQ user, the listener connects as that user from
+the next connection on.
 """
 
 import json
 import random
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from contextlib import suppress
 from queue import Empty, Queue
@@ -93,6 +132,22 @@ _CONNECTED_POLL_INTERVAL = 0.1
 # beyond it wait in the durable queue instead of in this process.
 STOMP_PREFETCH_COUNT = 1
 STOMP_ACK_MODE = "client-individual"
+# ``message`` header (lowercased) of the ERROR frame RabbitMQ's STOMP plugin sends
+# when the broker cancels a consumer: its queue was deleted or its node went down.
+SERVER_CANCELLED_SUBSCRIPTION = "server cancelled subscription"
+# ``not_found`` details for a queue that exists but whose node is unavailable: it
+# comes back with its node, so registering it again cannot help.
+QUEUE_UNAVAILABLE_MARKERS = ("process is stopped", "down or inaccessible")
+# Details of the ERROR frame for a refused STOMP login (``message: Bad CONNECT``).
+LOGIN_REFUSED_MARKERS = ("bad connect", "access refused")
+# A SUBSCRIBE sent after a cancel that is still unconfirmed (no RECEIPT) after
+# this many seconds may be sent again.
+RESUBSCRIBE_RECEIPT_TIMEOUT = 30.0
+# A connection the broker closes within this many seconds of CONNECTED (e.g. its
+# SUBSCRIBE got not_found while the queue's node is down) counts as a failed
+# attempt: the next reconnect waits with a backoff that keeps growing across such
+# connections, instead of starting again from the first attempt every time.
+SHORT_LIVED_CONNECTION = 5.0
 _WORKER_POLL_INTERVAL = 1.0
 
 
@@ -112,7 +167,7 @@ def _calculate_backoff(attempt: int) -> float:
 
 def connect_to_stomp_server(
     connection: stomp.StompConnection12,
-    username: str,
+    username: str | Callable[[], str],
     password: str,
     max_retries: int = 0,
     connect_timeout: float | None = None,
@@ -129,7 +184,8 @@ def connect_to_stomp_server(
 
     Args:
         connection: STOMP connection object.
-        username: STOMP username.
+        username: STOMP username, or a callable read before every attempt so
+            that a user replaced during the retries is picked up.
         password: STOMP password.
         max_retries: Maximum number of retry attempts. 0 means infinite retries.
         connect_timeout: Seconds to wait for the CONNECTED frame per attempt.
@@ -145,14 +201,15 @@ def connect_to_stomp_server(
                 f"Failed to connect after {max_retries} attempts"
             )
 
+        user = username() if callable(username) else username
         try:
             logger.debug(
                 "Connecting to STOMP server as user %s (attempt %d)",
-                username,
+                user,
                 attempt + 1,
             )
             connection.connect(
-                username,
+                user,
                 password,
                 wait=connect_timeout is None,
                 headers={
@@ -162,18 +219,22 @@ def connect_to_stomp_server(
             if connect_timeout is not None:
                 _wait_until_connected(connection, connect_timeout)
         except (StompException, OSError) as e:
-            backoff = _calculate_backoff(attempt)
-            log_fn = logger.warning if attempt < WARN_THRESHOLD else logger.error
+            attempt += 1
+            if max_retries > 0 and attempt >= max_retries:
+                # No sleep after the last attempt: whoever retries next (the
+                # watchdog) should not have to wait out a backoff nobody uses.
+                msg = f"Failed to connect after {max_retries} attempts: {e}"
+                raise ConnectFailedException(msg) from e
+            backoff = _calculate_backoff(attempt - 1)
+            log_fn = logger.warning if attempt <= WARN_THRESHOLD else logger.error
             log_fn(
                 "Failed to connect to STOMP server (attempt %d), "
                 "retrying in %.1fs, reason: %s: %s",
-                attempt + 1,
+                attempt,
                 backoff,
                 e.__class__.__name__,
                 e,
             )
-
-            attempt += 1
             time.sleep(backoff)
 
 
@@ -188,6 +249,12 @@ def _wait_until_connected(connection: stomp.StompConnection12, timeout: float) -
     while not connection.is_connected():
         if getattr(connection.transport, "connection_error", False):
             msg = "Broker rejected the STOMP CONNECT"
+            raise ConnectFailedException(msg)
+        if not getattr(connection.transport, "running", True):
+            # The receiver loop of this attempt already ended: the broker closed
+            # the connection, possibly right after CONNECTED (SUBSCRIBE got
+            # not_found). The socket is gone; let the caller back off and retry.
+            msg = "Connection closed before it could be used"
             raise ConnectFailedException(msg)
         if time.monotonic() >= deadline:
             with suppress(Exception):
@@ -210,13 +277,14 @@ class WaldurListener(stomp.ConnectionListener):
         offering: structures.Offering,
         user_agent: str,
         expose_backend_error_details: bool = True,
-        on_queue_missing: Callable[[], None] | None = None,
+        on_queue_missing: Callable[[], object] | None = None,
     ) -> None:
         """Constructor method.
 
-        ``on_queue_missing`` re-registers the consumer queue; it is called (off the
-        receiver thread) when the broker reports the queue is gone, so the next
-        reconnect can subscribe again instead of being closed after CONNECTED.
+        ``on_queue_missing`` re-registers the consumer queue and returns the
+        registration (an object with ``rmq_username``); it is called (off the
+        receiver thread) when the broker reports the queue is gone or refuses the
+        login, so the next reconnect can subscribe again.
         """
         self.queue = queue
         self.username = username
@@ -238,26 +306,135 @@ class WaldurListener(stomp.ConnectionListener):
         self._closed = threading.Event()
         # time.time() when the running handler started; None while idle.
         self._handler_started_at: float | None = None
+        # Set when the broker cancels the subscription; cleared by the RECEIPT of the
+        # SUBSCRIBE sent again, or by the next CONNECTED.
+        self._subscription_cancelled = threading.Event()
+        self._resubscribe_lock = threading.Lock()
+        self._resubscribe_receipt: str | None = None
+        self._resubscribe_sent_at: float | None = None
+        # time.monotonic() of the last CONNECTED, and how many connections in a row
+        # the broker closed soon after it.
+        self._connected_at: float | None = None
+        self._short_lived_connections = 0
+        # Set when a connection closed while a reconnect held the lock; acted on
+        # once the lock is released (see ``reconnect``).
+        self._disconnect_pending = False
 
     def on_error(self, frame: stomp.utils.Frame) -> None:
         """Error handler method."""
         message = (frame.headers or {}).get("message", "")
         logger.error("Received an error %s %s on queue %s", message, frame.body, self.queue)
-        if self.on_queue_missing is not None and "NOT_FOUND" in message:
+        if SERVER_CANCELLED_SUBSCRIPTION in message.lower():
+            self._on_subscription_cancelled()
+            return
+        reason = self._registration_reason(message, frame.body)
+        if self.on_queue_missing is not None and reason:
             threading.Thread(
                 target=self._reregister_queue,
+                args=(reason,),
                 name=f"waldur-{self.queue}-reregister",
                 daemon=True,
             ).start()
 
-    def _reregister_queue(self) -> None:
+    def _registration_reason(self, message: str, body: object) -> str | None:
+        """Why this ERROR frame calls for registering the queue again, if it does."""
+        text = f"{message} {body or ''}".lower()
+        if any(marker in text for marker in LOGIN_REFUSED_MARKERS):
+            return "the broker refused the login"
+        # RabbitMQ's STOMP plugin sends ``not_found``; AMQP-style text is ``NOT_FOUND``.
+        if "not_found" not in text:
+            return None
+        if any(marker in text for marker in QUEUE_UNAVAILABLE_MARKERS):
+            logger.info(
+                "Queue %s exists but its node is unavailable; waiting for it instead of "
+                "registering the queue again",
+                self.queue,
+            )
+            return None
+        return "the queue is missing on the broker"
+
+    def _on_subscription_cancelled(self) -> None:
+        """The connection stays open but delivers nothing: subscribe again on it."""
+        logger.warning(
+            "Broker cancelled the subscription to queue %s; subscribing again", self.queue
+        )
+        with self._resubscribe_lock:
+            self._subscription_cancelled.set()
+            self._resubscribe_sent_at = None
+        # Deliveries of the cancelled subscription are not acked: their queue is gone,
+        # or restarting and hands them out again once it is back.
+        self._drop_connection_generation()
+        self.resubscribe()
+
+    def subscription_cancelled(self) -> bool:
+        """True from a broker-side cancel until a SUBSCRIBE is confirmed again."""
+        return self._subscription_cancelled.is_set()
+
+    def resubscribe(self) -> None:
+        """Send SUBSCRIBE again on the open connection after a broker-side cancel.
+
+        Only sends a frame, so it never blocks. Does nothing unless the
+        subscription is cancelled, and repeats no SUBSCRIBE still waiting for its
+        RECEIPT. A repeat that finds the subscription in place after all is answered
+        with ``Duplicated subscription identifier`` and RabbitMQ closes the
+        connection; the reconnect then subscribes afresh, so it still recovers.
+        """
+        with self._resubscribe_lock:
+            if not self._subscription_cancelled.is_set():
+                return
+            sent_at = self._resubscribe_sent_at
+            if sent_at is not None and time.monotonic() - sent_at < RESUBSCRIBE_RECEIPT_TIMEOUT:
+                return
+            receipt = f"resubscribe-{self.queue}-{uuid.uuid4().hex[:12]}"
+            self._resubscribe_receipt = receipt
+            self._resubscribe_sent_at = time.monotonic()
+        try:
+            self._subscribe(receipt=receipt)
+        except Exception as e:
+            logger.warning("Unable to subscribe to queue %s again: %s", self.queue, e)
+
+    def on_receipt(self, frame: stomp.utils.Frame) -> None:
+        """The broker confirmed the SUBSCRIBE sent after a cancel."""
+        receipt = (frame.headers or {}).get("receipt-id")
+        with self._resubscribe_lock:
+            if receipt is None or receipt != self._resubscribe_receipt:
+                return
+            self._resubscribe_receipt = None
+            self._resubscribe_sent_at = None
+            self._subscription_cancelled.clear()
+        logger.info("Subscribed to queue %s again", self.queue)
+
+    def _subscribe(self, receipt: str | None = None) -> None:
+        # Use /amq/queue/ prefix to subscribe to pre-existing queue without attempting
+        # declaration. The /queue/ prefix would redeclare and cause PRECONDITION_FAILED
+        # errors when queue parameters (x-message-ttl, x-overflow, etc.) don't match.
+        headers = {"prefetch-count": str(STOMP_PREFETCH_COUNT)}
+        if receipt is not None:
+            headers["receipt"] = receipt
+        self.conn.subscribe(
+            destination=f"/amq/queue/{self.queue}",
+            id=self.queue,
+            ack=STOMP_ACK_MODE,
+            headers=headers,
+        )
+
+    def _reregister_queue(self, reason: str = "the queue is missing on the broker") -> None:
         if not self._reregister_lock.acquire(blocking=False):
             return
         try:
-            logger.warning("Queue %s is missing on the broker, registering it again", self.queue)
-            self.on_queue_missing()  # type: ignore[misc]
+            logger.warning("Registering queue %s again: %s", self.queue, reason)
+            registration = self.on_queue_missing()  # type: ignore[misc]
         except Exception:
             logger.exception("Unable to register queue %s again", self.queue)
+        else:
+            rmq_username = getattr(registration, "rmq_username", None)
+            if rmq_username and rmq_username != self.username:
+                logger.warning(
+                    "Queue %s was registered again with a new RabbitMQ user; "
+                    "connecting as it from now on",
+                    self.queue,
+                )
+                self.username = rmq_username
         finally:
             self._reregister_lock.release()
 
@@ -377,19 +554,17 @@ class WaldurListener(stomp.ConnectionListener):
 
     def on_connected(self, _: stomp.utils.Frame) -> None:
         """Connection handler method."""
-        # Use /amq/queue/ prefix to subscribe to pre-existing queue without attempting
-        # declaration. The /queue/ prefix would redeclare and cause PRECONDITION_FAILED
-        # errors when queue parameters (x-message-ttl, x-overflow, etc.) don't match.
         destination = f"/amq/queue/{self.queue}"
+        self._connected_at = time.monotonic()
+        self._disconnect_pending = False
         # A new connection: frames still queued from the previous one are stale.
         self._drop_connection_generation()
         logger.debug("Subscribing to %s", destination)
-        self.conn.subscribe(
-            destination=destination,
-            id=self.queue,
-            ack=STOMP_ACK_MODE,
-            headers={"prefetch-count": str(STOMP_PREFETCH_COUNT)},
-        )
+        self._subscribe()
+        with self._resubscribe_lock:
+            self._resubscribe_receipt = None
+            self._resubscribe_sent_at = None
+            self._subscription_cancelled.clear()
 
         logger.debug(
             "Successfully subscribed to queue: %s "
@@ -419,17 +594,61 @@ class WaldurListener(stomp.ConnectionListener):
         held for the duration of the retry loop (bounded by RECONNECT_MAX_RETRIES
         with exponential backoff), after which it is released regardless of outcome.
         """
-        logger.warning("Disconnected from queue %s, attempting reconnection", self.queue)
         # Unacked messages of the dropped connection are requeued by the broker.
         self._drop_connection_generation()
-        self.reconnect(max_retries=RECONNECT_MAX_RETRIES)
+        if self._reconnect_lock.locked():
+            # A reconnect in progress lost its connection (the broker closed it
+            # right after CONNECTED). If that attempt failed, its loop retries with
+            # its own backoff; if the loop already counted it as connected, it
+            # picks this up once it lets go of the lock.
+            self._disconnect_pending = True
+            logger.debug("Connection attempt for queue %s was closed", self.queue)
+            return
+        logger.warning("Disconnected from queue %s, attempting reconnection", self.queue)
+        self.reconnect(max_retries=RECONNECT_MAX_RETRIES, delay=self._short_lived_backoff())
 
-    def reconnect(self, max_retries: int, connect_timeout: float = CONNECT_TIMEOUT) -> bool:
+    def _short_lived_backoff(self) -> float:
+        """Seconds to wait before reconnecting: 0 unless the connection died young."""
+        connected_at, self._connected_at = self._connected_at, None
+        if connected_at is None:
+            return 0.0
+        lived = time.monotonic() - connected_at
+        if lived >= SHORT_LIVED_CONNECTION:
+            self._short_lived_connections = 0
+            return 0.0
+        delay = _calculate_backoff(self._short_lived_connections)
+        self._short_lived_connections += 1
+        logger.warning(
+            "Connection of queue %s closed %.1fs after CONNECTED, reconnecting in %.1fs",
+            self.queue,
+            lived,
+            delay,
+        )
+        return delay
+
+    def reconnect(
+        self, max_retries: int, connect_timeout: float = CONNECT_TIMEOUT, delay: float = 0.0
+    ) -> bool:
         """Reconnect unless a reconnection is already in progress.
 
         Shared by ``on_disconnected`` and the event-mode watchdog, which retries a
         connection this listener gave up on. Returns True when the connection is up.
+        ``delay`` is waited first, holding the lock, so the watchdog leaves it alone.
         """
+        while True:
+            connected = self._reconnect_once(max_retries, connect_timeout, delay)
+            if not (connected and self._disconnect_pending):
+                return connected
+            # The connection this reconnect made closed before the lock was
+            # released, so on_disconnected left it here: do what it would have.
+            self._disconnect_pending = False
+            if self.conn.is_connected():
+                return True
+            logger.warning("Disconnected from queue %s, attempting reconnection", self.queue)
+            delay = self._short_lived_backoff()
+
+    def _reconnect_once(self, max_retries: int, connect_timeout: float, delay: float) -> bool:
+        """One reconnect under the lock; False if another holds it or it fails."""
         if not self._reconnect_lock.acquire(blocking=False):
             logger.debug(
                 "Reconnection already in progress for queue %s, skipping", self.queue
@@ -437,9 +656,11 @@ class WaldurListener(stomp.ConnectionListener):
             return False
 
         try:
+            if delay > 0:
+                time.sleep(delay)
             connect_to_stomp_server(
                 self.conn,
-                self.username,
+                lambda: self.username,
                 self.password,
                 max_retries=max_retries,
                 connect_timeout=connect_timeout,
