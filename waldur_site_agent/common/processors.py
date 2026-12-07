@@ -242,6 +242,13 @@ _TERMINAL_ORDER_STATES = frozenset(
     {OrderState.DONE, OrderState.CANCELED, OrderState.REJECTED, OrderState.ERRED}
 )
 
+# The reserved option that holds a resource's release in Waldur: in a create
+# order's attributes, in a resource's options, and as the only key of a release
+# change's new_options.
+RELEASE_OPTION = "release_version"
+# What a processor reports to Waldur when the agent carries out release changes.
+RELEASE_CHANGES_CAPABILITY = "release_changes"
+
 
 def _url_is_under(url: httpx.URL, base: httpx.URL) -> bool:
     """Whether url is base or below it, comparing normalised scheme, host, port and path."""
@@ -770,7 +777,11 @@ class OfferingBaseProcessor(abc.ABC):
         )
         try:
             return agent_identity_manager.register_processor(
-                service, processor_name, backend_type, self.resource_backend_version
+                service,
+                processor_name,
+                backend_type,
+                self.resource_backend_version,
+                capabilities=self.capabilities(),
             )
         except Exception as e:
             logger.warning(
@@ -781,6 +792,34 @@ class OfferingBaseProcessor(abc.ABC):
                 e,
             )
             return None
+
+    def capabilities(self) -> list[str]:
+        """What this processor reports it can carry out for the offering.
+
+        Waldur lets an offering publish releases only while every processor
+        registered under the agent's order or event service reports
+        release_changes, and an event service registers the membership
+        processors too. So every processor reports what the agent does with
+        the offering's orders, not what its own backend does.
+        """
+        if self.carries_out_release_changes():
+            return [RELEASE_CHANGES_CAPABILITY]
+        return []
+
+    def carries_out_release_changes(self) -> bool:
+        """Whether the agent carries out the offering's releases.
+
+        That is, creates a resource on the release its order names and moves a
+        resource to another release. It does when the offering enables release
+        changes and its order-processing backend supports them.
+        """
+        if not self.offering.release_changes_enabled:
+            return False
+        if self.BACKEND_TYPE_KEY == "order_processing_backend":
+            backend_class: type[BaseBackend] | None = type(self.resource_backend)
+        else:
+            backend_class = utils.get_backend_class_for_offering(self.offering)
+        return bool(backend_class and backend_class.supports_release_changes)
 
     def _offering_project_service_accounts(self) -> list[ProjectServiceAccount]:
         """Every project's service accounts under the offering, cached per offering.
@@ -1741,6 +1780,22 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             uuid=order.marketplace_resource_uuid.hex, client=self.waldur_rest_client
         )
 
+        # The resource's options hold its release: the ordered one from the
+        # moment the order is placed, and the target of every release change done
+        # since. A RESTORE order's attributes are the ones the resource was created
+        # with, so they may name a release it has since left.
+        release = _resource_release(waldur_resource)
+        if release and not self.carries_out_release_changes():
+            # The backend would create the resource on a release of its own
+            # choosing while Waldur records this one.
+            msg = (
+                f"The site agent does not carry out releases for the offering "
+                f"{self.offering.name}: its order-processing backend does not support "
+                f"them or release_changes_enabled is off, so it cannot create the "
+                f"resource on release {release}."
+            )
+            raise BackendError(msg)
+
         create_resource = True
         reuse_backend_id = False
         if isinstance(waldur_resource.backend_id, str) and waldur_resource.backend_id != "":
@@ -1810,7 +1865,11 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         return True
 
     def _process_update_order(self, order: OrderDetails) -> bool:
-        """Process an UPDATE order to modify resource limits.
+        """Process an UPDATE order to modify resource limits, plan or options.
+
+        A release change (``new_options`` holding ``release_version``) is carried
+        out only when the agent supports release changes for the offering, and
+        fails otherwise instead of completing without moving the resource.
 
         Args:
             order: The UPDATE order containing new limit specifications
@@ -1832,6 +1891,19 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 )
             return async_status
 
+        new_options = _order_new_options(order)
+        release_change = RELEASE_OPTION in new_options
+        if release_change and not self.carries_out_release_changes():
+            # Completing it would let Waldur record a release the resource does
+            # not run. Waldur refuses new release changes once the agent stops
+            # reporting the capability, but one placed before that still arrives.
+            msg = (
+                f"The site agent does not carry out release changes for the offering "
+                f"{self.offering.name}: its order-processing backend does not support "
+                "them or release_changes_enabled is off. The resource keeps its release."
+            )
+            raise BackendError(msg)
+
         if self.resource_backend.handles_update_orders:
             waldur_resource = marketplace_provider_resources_retrieve.sync(
                 uuid=order.marketplace_resource_uuid, client=self.waldur_rest_client
@@ -1852,12 +1924,18 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         waldur_resource_backend_id = waldur_resource.backend_id
         new_limits = order.limits.to_dict() if order.limits else {}
 
-        new_options = _order_new_options(order)
         if new_options:
             if self.resource_backend.update_resource_options(waldur_resource, new_options):
                 logger.info(
                     "Applied options %s to resource %s", new_options, waldur_resource.name
                 )
+            elif release_change:
+                msg = (
+                    f"The backend did not move the resource {waldur_resource.name} to "
+                    f"release {new_options[RELEASE_OPTION]}: it does not act on "
+                    f"{RELEASE_OPTION}. The resource keeps its release."
+                )
+                raise BackendError(msg)
             else:
                 logger.info(
                     "The backend does not act on resource options; options %s of "
@@ -5490,16 +5568,25 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
             )
 
 
+def _as_dict(value: object) -> dict:
+    """A generated-client mapping (an attrs class) or a dict as a dict; {} for none."""
+    if value is None or isinstance(value, Unset):
+        return {}
+    to_dict = getattr(value, "to_dict", None)
+    raw = to_dict() if callable(to_dict) else value
+    return raw if isinstance(raw, dict) else {}
+
+
 def _order_new_options(order: OrderDetails) -> dict:
     """The options an UPDATE order sets, or {} for an order that sets none.
 
-    Waldur puts them under ``new_options`` in the order's attributes, which the
-    generated client models as an attrs class rather than a mapping.
+    Waldur puts them under ``new_options`` in the order's attributes.
     """
-    attributes = getattr(order, "attributes", None)
-    if attributes is None or isinstance(attributes, Unset):
-        return {}
-    to_dict = getattr(attributes, "to_dict", None)
-    raw = to_dict() if callable(to_dict) else attributes
-    new_options = raw.get("new_options") if isinstance(raw, dict) else None
+    new_options = _as_dict(getattr(order, "attributes", None)).get("new_options")
     return new_options if isinstance(new_options, dict) else {}
+
+
+def _resource_release(waldur_resource: WaldurResource) -> str:
+    """The release the resource runs, or is to be created on; "" for none."""
+    release = _as_dict(getattr(waldur_resource, "options", None)).get(RELEASE_OPTION)
+    return release if isinstance(release, str) else ""

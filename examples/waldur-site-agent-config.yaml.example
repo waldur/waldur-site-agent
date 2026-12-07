@@ -24,6 +24,7 @@ offerings: # Settings for offerings
     resource_import_enabled: false # Whether to expose importable resources to Waldur
     username_reconciliation_enabled: false # Enable periodic username reconciliation from target backend (e.g. Waldur B). Only needed for Waldur federation setups.
     preserve_unmanaged_backend_users: false # If true, membership sync keeps backend users Waldur has never seen as offering users (SP-added extras). Users Waldur has ever known (any state) are still removed when they leave the team. Default false: remove anyone not on the Waldur team. Applies to every non-identity-bridge backend. Ignored for Waldur federation.
+    release_changes_enabled: false # Carry out the offering's releases (create on a release, release changes). Needs an order-processing backend that supports them; then the agent reports the release_changes capability to Waldur.
     omit_anomalous_usage_components: false # If false (default), a decreasing component blocks the whole usage payload. Set true to omit only the decreasing components and still report the rest (recommended for Waldur-to-Waldur).
     stomp_enabled: false # STOMP feature toggler
     # stomp_membership_sync_enabled: false  # Inherits stomp_enabled. Set false to keep

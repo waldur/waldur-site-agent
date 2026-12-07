@@ -206,7 +206,12 @@ class AgentIdentityManager:
         return service
 
     def register_processor(
-        self, service: AgentService, processor_name: str, backend_type: str, backend_version: str
+        self,
+        service: AgentService,
+        processor_name: str,
+        backend_type: str,
+        backend_version: str,
+        capabilities: list[str] | None = None,
     ) -> AgentProcessor:
         """Register a processor within the agent service.
 
@@ -215,21 +220,27 @@ class AgentIdentityManager:
             processor_name (str): Name of the processor
             backend_type (str): Backend type
             backend_version (str): Backend version
+            capabilities (list[str] | None): What the processor can carry out for
+                the offering. Waldur replaces the stored list on each registration,
+                so an empty list withdraws what an earlier start reported.
 
         Returns:
             AgentProcessor: Agent processor data
         """
+        capabilities = capabilities or []
         logger.info(
-            "Registering processor %s for service %s, backend info: %s, %s",
+            "Registering processor %s for service %s, backend info: %s, %s, capabilities: %s",
             processor_name,
             service.name,
             backend_type,
             backend_version,
+            capabilities,
         )
         body = AgentProcessorCreateRequest(
             name=processor_name,
             backend_type=backend_type,
             backend_version=backend_version,
+            capabilities=capabilities,
         )
         processor = marketplace_site_agent_services_register_processor.sync(
             uuid=service.uuid.hex,

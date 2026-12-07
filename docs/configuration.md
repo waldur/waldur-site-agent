@@ -179,7 +179,7 @@ Generated from the code by `scripts/generate_reference_docs.py`; each key has it
 section below.
 
 <!-- BEGIN GENERATED: offering-settings -->
-<!-- pyml disable-num-lines 29 line-length -->
+<!-- pyml disable-num-lines 30 line-length -->
 | Key | Type | Required | Default | Description |
 |---|---|---|---|---|
 | [`name`](#name) | `str` | yes | — | Human-readable name for the offering |
@@ -206,6 +206,7 @@ section below.
 | [`resource_import_enabled`](#resource_import_enabled) | `bool` | no | `false` | Enable resource import |
 | [`username_reconciliation_enabled`](#username_reconciliation_enabled) | `bool` | no | `false` | Enable periodic username reconciliation from target backend |
 | [`preserve_unmanaged_backend_users`](#preserve_unmanaged_backend_users) | `bool` | no | `false` | If False (default), membership sync removes any backend user who is not on the Waldur resource team. If True, users Waldur has ever known as offering users of this offering (any state, including DELETED and restricted) are removed once they leave the team; accounts Waldur has never seen are kept. Applies to local-username backends; ignored for identity-bridge / federation. |
+| [`release_changes_enabled`](#release_changes_enabled) | `bool` | no | `false` | Carry out release changes of the offering's resources. Takes effect only with an order-processing backend that supports them; the agent then reports the release_changes capability to Waldur, which lets the offering publish releases. |
 | [`verify_ssl`](#verify_ssl) | `bool` | no | `true` | Verify SSL certificates |
 | [`omit_anomalous_usage_components`](#omit_anomalous_usage_components) | `bool` | no | `false` | If False (default), a decreasing component blocks the whole set_usage payload. If True, only the decreasing components are omitted and the rest are still reported. Use True for backends whose meters are independent (e.g. Waldur-to-Waldur). |
 | [`policy_settings`](#policy_settings) | `dict[str, Any]` | no | — | Periodic usage policy of the offering as Waldur describes it; informational, the agent does not apply it |
@@ -678,6 +679,19 @@ for <offering>` for it, and `report` stops the whole process with the same error
 - **Type**: Boolean
 - **Default**: `false`
 - **Description**: Whether to expose importable resources to Waldur
+
+#### `release_changes_enabled`
+
+- **Type**: Boolean
+- **Default**: `false`
+- **Description**: Carry out the offering's releases: create a resource on the release its
+  order names and move a resource to another release when Waldur orders a release change.
+  Takes effect only with an order-processing backend that supports release changes
+  (`supports_release_changes`). With both, every processor of the offering reports the
+  `release_changes` capability when it registers, and Waldur lets the offering publish
+  releases; turning the setting off withdraws the capability at the next start. A release
+  order that reaches an agent without both errs instead of completing, and the resource
+  keeps its release.
 
 #### `preserve_unmanaged_backend_users`
 
