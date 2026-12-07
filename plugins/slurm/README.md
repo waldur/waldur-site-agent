@@ -322,6 +322,12 @@ backend_settings:
   TRES that differ from what SLURM holds;
 - `reset_raw_usage: true` — `RawUsage=0`.
 
+A policy whose limit type is `none` sends no `grp_tres_mins`, `max_tres_mins`
+or `grp_tres`, so the agent writes no TRES limit for it. The `GrpTRESMins`
+written when the resource was created or its limits changed stays on the
+account, and `waldur_site_diagnose_slurm_account` expects no limit for such a
+policy.
+
 Nothing else: the agent does not compute thresholds, carryover or decay, and
 does not change QoS on its own. QoS still follows the resource's `paused` /
 `downscaled` flags (see the `qos_*` settings). See also

@@ -34,6 +34,10 @@ if TYPE_CHECKING:
     from waldur_api_client.models.resource import Resource
     from waldur_api_client.models.slurm_periodic_usage_policy import SlurmPeriodicUsagePolicy
 
+
+# SlurmPeriodicUsagePolicy.limit_type value for "write no TRES limit".
+LIMIT_TYPE_NONE = "none"
+
 logger = logging.getLogger(__name__)
 
 
@@ -350,8 +354,15 @@ class SlurmAccountDiagnosticService:
         # Determine SLURM unit based on limit type
         slurm_unit = self._get_slurm_unit_for_limit_type(limit_type)
 
+        # limit_type "none": the policy writes no TRES limit, so there is
+        # nothing to expect or compare (limits set at resource creation are
+        # outside the policy).
+        policy_sets_limits = limit_type != LIMIT_TYPE_NONE
+        if not policy_sets_limits:
+            reasoning["limits"] = "Policy limit_type is 'none': no TRES limit expected"
+
         # Calculate expected limits from policy component_limits
-        if policy_info.component_limits:
+        if policy_sets_limits and policy_info.component_limits:
             for comp_limit in policy_info.component_limits:
                 comp_type = comp_limit.get("type")
                 comp_value = comp_limit.get("limit")
@@ -383,7 +394,7 @@ class SlurmAccountDiagnosticService:
                     )
 
         # If no policy limits, use resource limits from Waldur
-        if not limits and waldur_info.limits:
+        if policy_sets_limits and not limits and waldur_info.limits:
             for comp_type, comp_value in waldur_info.limits.items():
                 if comp_value is not None:
                     unit_factor = 1.0

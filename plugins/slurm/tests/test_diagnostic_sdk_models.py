@@ -12,6 +12,7 @@ import json
 import uuid
 from unittest.mock import MagicMock
 
+from waldur_api_client.models.limit_type_enum import LimitTypeEnum
 from waldur_api_client.models.resource import Resource
 from waldur_api_client.models.slurm_periodic_usage_policy_tres_billing_weights import (
     SlurmPeriodicUsagePolicyTresBillingWeights,
@@ -86,3 +87,15 @@ def test_policy_billing_weights_become_a_plain_dict() -> None:
     format_human_readable(
         _diagnostic(_service()._resource_to_info(_resource()), policy_info=info), verbose=True
     )
+
+
+def test_policy_with_limit_type_none_parses() -> None:
+    """The SDK accepts limit_type 'none', so diagnostics can read such a policy."""
+    policy = MagicMock()
+    policy.component_limits_set = []
+    policy.tres_billing_weights = None
+    policy.limit_type = LimitTypeEnum("none")
+
+    info = _service()._policy_to_info(policy)
+
+    assert info.limit_type == "none"
