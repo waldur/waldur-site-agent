@@ -266,7 +266,9 @@ class SlurmLdapSettings(PluginBackendSettingsSchema):
     bind_password: str = Field(..., description="Password for bind_dn", json_schema_extra=SECRET)
     base_dn: str = Field(..., description="Base DN of the directory", json_schema_extra=SENSITIVE)
     use_starttls: bool | None = Field(
-        default=False, description="Use STARTTLS", json_schema_extra=SENSITIVE
+        default=False,
+        description="Upgrade an ldap:// connection to TLS before the bind; ignored for ldaps://",
+        json_schema_extra=SENSITIVE,
     )
     people_ou: str = Field(
         default="ou=People", description="OU of user entries", json_schema_extra=SENSITIVE

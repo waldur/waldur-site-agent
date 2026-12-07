@@ -8,6 +8,8 @@ import string
 
 from ldap3 import (
     ALL,
+    AUTO_BIND_NO_TLS,
+    AUTO_BIND_TLS_BEFORE_BIND,
     BASE,
     MODIFY_ADD,
     MODIFY_DELETE,
@@ -205,15 +207,16 @@ class LdapClient:
         """Create and return a bound LDAP connection."""
         try:
             server = self._build_server()
-            conn = Connection(
+            # StartTLS has to come first: a bind on the plain connection would
+            # send the bind password in cleartext. An ldaps:// server is already
+            # encrypted and refuses StartTLS, so it binds as it is.
+            starttls = self.use_starttls and not server.ssl
+            return Connection(
                 server,
                 user=self.bind_dn,
                 password=self.bind_password,
-                auto_bind=True,
+                auto_bind=AUTO_BIND_TLS_BEFORE_BIND if starttls else AUTO_BIND_NO_TLS,
             )
-            if self.use_starttls:
-                conn.start_tls()
-            return conn
         except LDAPException as e:
             raise BackendError(f"Failed to connect to LDAP server {self.uri}: {e}") from e
 

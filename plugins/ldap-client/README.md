@@ -15,6 +15,15 @@ Used by:
 The connection settings live in each plugin's `ldap:` block; the
 [LDAP plugin README](../ldap/README.md#configuration) describes them.
 
+## Transport security
+
+The client binds with `bind_dn` and `bind_password` on every connection. With
+`use_starttls: true` it upgrades an `ldap://` connection to TLS before the bind,
+so the credentials never cross the network in cleartext, and a failed StartTLS
+aborts the connection without binding. An `ldaps://` connection is encrypted
+from the start, so `use_starttls` has no effect there. For any server that isn't on the local
+host, use either an `ldaps://` URI or `ldap://` with `use_starttls: true`.
+
 ## Tests
 
 ```bash

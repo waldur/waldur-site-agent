@@ -38,7 +38,9 @@ class LdapConnectionSchema(PluginBackendSettingsSchema):
         default="ou=Groups", description="OU for group entries", json_schema_extra=SENSITIVE
     )
     use_starttls: bool | None = Field(
-        default=False, description="Use STARTTLS", json_schema_extra=SENSITIVE
+        default=False,
+        description="Upgrade an ldap:// connection to TLS before the bind; ignored for ldaps://",
+        json_schema_extra=SENSITIVE,
     )
     project_group_object_classes: list[str] | None = Field(
         default=None,
