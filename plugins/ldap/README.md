@@ -306,7 +306,7 @@ offerings:
 | `bind_dn` | Yes | -- | DN to bind as (e.g., `cn=admin,dc=example,dc=com`) |
 | `bind_password` | Yes | -- | Password for bind DN |
 | `base_dn` | Yes | -- | Base DN for the directory |
-| `use_starttls` | No | `false` | Use STARTTLS for connection security |
+| `use_starttls` | No | `false` | StartTLS on `ldap://` before the bind, so the password isn't sent in cleartext |
 | `people_ou` | No | `ou=People` | OU for user entries |
 | `groups_ou` | No | `ou=Groups` | OU for personal and access groups; unused without either |
 | `uid_range_start` | No | `10000` | Start of UID allocation range |

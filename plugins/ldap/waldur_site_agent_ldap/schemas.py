@@ -258,7 +258,9 @@ class LdapSettingsSchema(PluginBackendSettingsSchema):
         json_schema_extra=SENSITIVE,
     )
     use_starttls: bool | None = Field(
-        default=False, description="Use STARTTLS for connection", json_schema_extra=SENSITIVE
+        default=False,
+        description="Upgrade an ldap:// connection to TLS before the bind; ignored for ldaps://",
+        json_schema_extra=SENSITIVE,
     )
 
     # Directory structure
