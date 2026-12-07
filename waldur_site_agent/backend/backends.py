@@ -127,6 +127,13 @@ class BaseBackend(ABC):
     # and calls check_pending_order() to track remote order completion.
     supports_async_orders: bool = False
 
+    # Opt-in, for async backends: when check_pending_order() fails an order, the
+    # processor rewrites the order's backend_id to this prefix + the old value before
+    # erring it. Waldur's Retry keeps backend_id, so without the marker a retried order
+    # would poll the same failed operation and err again; with it, the processor treats
+    # the order as not yet submitted and runs it anew. None keeps backend_id as it is.
+    failed_pending_order_prefix: str | None = None
+
     # Whether the backend manages resource API keys. The agent — not Waldur — mints
     # them: it applies a key to the backend first and only then reports the value, so
     # a key Waldur stores is always one the backend already accepts.
@@ -254,6 +261,9 @@ class BaseBackend(ABC):
         self.client: BaseClient = UnknownClient()
         self.service_provider_uuid: str | None = None
         self.timezone: str = ""
+        # The Waldur API client of the processor running this backend; set by the
+        # processor, None when the backend is used on its own (CLI tools, tests).
+        self.waldur_rest_client: AuthenticatedClient | None = None
         # True while the backend serves ``waldur_site_load_historical_usage``. The
         # loader reads an empty ``get_usage_report_for_period`` as "no usage" and, with
         # ``--reconcile-stale``, zeroes the period, so a backend that quietly skips a
@@ -489,7 +499,7 @@ class BaseBackend(ABC):
         """
 
     @abstractmethod
-    def get_resource_metadata(self, resource_backend_id: str) -> dict:
+    def get_resource_metadata(self, resource_backend_id: str) -> dict | None:
         """Get backend-specific resource metadata for reporting to Waldur.
 
         Called by ``membership_sync`` mode to fetch backend-specific state
@@ -502,10 +512,51 @@ class BaseBackend(ABC):
         Returns:
             Dict of metadata key-value pairs (e.g., ``{"qos": "normal"}``
             for SLURM). Keys should be meaningful to the Waldur UI.
+            ``None`` when the backend cannot derive the metadata from the
+            backend ID alone and writes it itself (at creation, or from
+            ``on_async_order_done``): the status sync then leaves the value
+            Waldur holds untouched instead of overwriting it.
 
         No-op guidance:
             Return an empty dict ``{}`` if no metadata is available.
         """
+
+    # Capability flag: set to True for backends that apply an UPDATE order as a
+    # whole (limits, plan and options together) through ``update_resource``
+    # instead of the per-aspect ``set_resource_limits`` / ``update_resource_options``.
+    handles_update_orders: bool = False
+
+    def update_resource(
+        self, waldur_resource: WaldurResource, order: OrderDetails
+    ) -> str | None:
+        """Apply an UPDATE order as a whole; used when ``handles_update_orders`` is set.
+
+        Args:
+            waldur_resource: The resource as Waldur holds it, before the update.
+            order: The UPDATE order, carrying the new limits, plan and options.
+
+        Returns:
+            Target order ID when an async backend started a remote operation
+            (tracked through ``check_pending_order``), None when the update
+            completed synchronously.
+        """
+        del waldur_resource, order
+        msg = f"{type(self).__name__} sets handles_update_orders but has no update_resource"
+        raise NotImplementedError(msg)
+
+    def on_async_order_done(
+        self,
+        order: OrderDetails,
+        waldur_resource: WaldurResource,
+        waldur_rest_client: AuthenticatedClient,
+    ) -> None:
+        """React to an async CREATE or UPDATE order whose remote operation succeeded.
+
+        Called once, after ``check_pending_order`` returned True and before the
+        order is marked done. Override to bring results of the remote operation
+        back to Waldur (metadata, endpoints). The default does nothing.
+        """
+        del order, waldur_resource, waldur_rest_client
 
     def expects_target_event_subscriptions(self) -> bool:
         """Whether this backend opens event subscriptions on a target system.

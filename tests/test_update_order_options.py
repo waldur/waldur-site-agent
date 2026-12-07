@@ -35,6 +35,7 @@ def make_processor(applied=True):
     processor.resource_backend.has_prepaid_components.return_value = False
     processor.resource_backend.set_resource_limits.return_value = None
     processor.resource_backend.supports_async_orders = False
+    processor.resource_backend.handles_update_orders = False
     processor._resolve_plan_limits.return_value = {"storage": 1}
     return processor
 

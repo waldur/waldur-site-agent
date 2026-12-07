@@ -1,0 +1,39 @@
+[project]
+name = "waldur-site-agent-gitlab-pipeline"
+version = "1.0.8rc19"
+description = "GitLab CI/CD pipeline plugin (provisions resources by running pipelines)"
+readme = "README.md"
+authors = [{ name = "OpenNode Team", email = "info@opennodecloud.com" }]
+requires-python = ">=3.10, <4"
+dependencies = [
+    "waldur-site-agent>=1.0.8rc19",
+    "httpx>=0.28.1,<0.29",
+    "jinja2>=3.0.0,<4.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+waldur-site-agent = { workspace = true }
+
+# Entry points for exporting backends
+[project.entry-points."waldur_site_agent.backends"]
+gitlab-pipeline = "waldur_site_agent_gitlab_pipeline.backend:GitLabPipelineBackend"
+
+[project.entry-points."waldur_site_agent.backend_settings_schemas"]
+gitlab-pipeline = "waldur_site_agent_gitlab_pipeline.schemas:GitLabPipelineBackendSettingsSchema"
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+
+[tool.ruff.lint.extend-per-file-ignores]
+"tests/**/*.py" = [
+  "S101",   # we can (and MUST!) use 'assert' in test files.
+  "ANN001", # annotations for fixtures are sometimes a pain for test files
+  "PLR2004", # magic values are OK in tests
+  "PT011",   # pytest.raises can be broad in tests
+  "S106",    # hardcoded passwords are OK in test fixtures
+  "ARG002",  # unused arguments from mock decorators are OK
+]

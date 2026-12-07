@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.10, <4"
 
 [manifest]
@@ -11,6 +11,7 @@ members = [
     "waldur-site-agent-cscs-dwdi",
     "waldur-site-agent-digitalocean",
     "waldur-site-agent-envoy-ai-gateway",
+    "waldur-site-agent-gitlab-pipeline",
     "waldur-site-agent-harbor",
     "waldur-site-agent-k8s-ut-namespace",
     "waldur-site-agent-keycloak-client",
@@ -2042,6 +2043,23 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.25.0" },
     { name = "kubernetes", specifier = ">=28.0.0,<32.0.0" },
+    { name = "waldur-site-agent", editable = "." },
+]
+
+[[package]]
+name = "waldur-site-agent-gitlab-pipeline"
+version = "1.0.8rc19"
+source = { editable = "plugins/gitlab-pipeline" }
+dependencies = [
+    { name = "httpx" },
+    { name = "jinja2" },
+    { name = "waldur-site-agent" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.28.1,<0.29" },
+    { name = "jinja2", specifier = ">=3.0.0,<4.0" },
     { name = "waldur-site-agent", editable = "." },
 ]
 

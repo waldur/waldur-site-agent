@@ -577,7 +577,7 @@ username_management_backend: "base"  # Backend for username management (default 
 **Processing backends** (entry point group `waldur_site_agent.backends`; names as installed by the
 plugins in this repository):
 
-<!-- pyml disable-num-lines 21 line-length -->
+<!-- pyml disable-num-lines 22 line-length -->
 | Name | Plugin package | Purpose |
 | ---- | -------------- | ------- |
 | `slurm` | `waldur-site-agent-slurm` | SLURM accounts, limits, usage |
@@ -593,6 +593,7 @@ plugins in this repository):
 | `azure` | `waldur-site-agent-azure` | Azure virtual machines |
 | `digitalocean` | `waldur-site-agent-digitalocean` | DigitalOcean droplets |
 | `harbor` | `waldur-site-agent-harbor` | Harbor registry projects |
+| `gitlab-pipeline` | `waldur-site-agent-gitlab-pipeline` | Any resource a GitLab CI/CD pipeline provisions |
 | `nextcloud` | `waldur-site-agent-nextcloud` | Nextcloud |
 | `ceph_s3`, `croit_usage`, `rgw_usage` | `waldur-site-agent-ceph-s3` | Ceph S3 users and buckets; usage reporting from croit or from RGW itself |
 | `litellm`, `litellm-usage` | `waldur-site-agent-litellm` | LiteLLM virtual keys; usage reporting |

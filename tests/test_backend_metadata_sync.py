@@ -80,3 +80,15 @@ def test_metadata_is_written_when_the_current_value_was_not_fetched(mock_set, pr
     processor._sync_resource_status(_resource(UNSET))
 
     mock_set.sync.assert_called_once()
+
+
+@mock.patch(SET_BACKEND_METADATA)
+def test_metadata_the_backend_does_not_derive_is_left_alone(mock_set, processor):
+    """None means the backend wrote the metadata itself; the sync must not erase it."""
+    processor.resource_backend.get_resource_metadata.return_value = None
+
+    processor._sync_resource_status(
+        _resource(BackendMetadata.from_dict({"pipeline_url": "https://gitlab/p/1"}))
+    )
+
+    mock_set.sync.assert_not_called()
