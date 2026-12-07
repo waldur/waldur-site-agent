@@ -18,6 +18,10 @@ to RGW directly, and reads croit only for statistics. An offering still configur
 for it is refused at start; see
 [Migrating from the croit flavour](#migrating-from-the-croit-flavour).
 
+For a walkthrough from preparing the cluster to a consumer's first upload, with the agent in
+Docker and its configuration kept in Waldur, see the
+[Ceph S3 guide](../../docs/ceph-s3-guide.md).
+
 ## At a glance
 
 | Entry point | Group | Role |
