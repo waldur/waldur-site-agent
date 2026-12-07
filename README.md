@@ -148,6 +148,8 @@ For operators deploying the agent:
 - [Configuration Validation](docs/configuration-validation.md) - what is checked on load, which errors
   stop the agent, and how to read them
 - [Deployment Guide](docs/deployment.md)
+- [Running in Docker](docs/docker.md) - the container image, one container per mode, TLS and health checks
+- [Selling Ceph S3 storage](docs/ceph-s3-guide.md) - a walkthrough from cluster preparation to a consumer's first upload
 - [Event Mode: Broker Failures and Recovery](docs/event-mode-broker-failures.md) - what the agent does
   when RabbitMQ or its queue fails, how long recovery takes, and what it logs
 - [Upgrading Guide](docs/upgrading.md)

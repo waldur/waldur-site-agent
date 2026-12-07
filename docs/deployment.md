@@ -17,7 +17,8 @@ This guide covers production deployment of Waldur Site Agent using systemd servi
 
 ## Deployment Overview
 
-The agent can run in 4 different modes, deployed as separate systemd services:
+The agent can run in 4 different modes, deployed as separate systemd services (or as separate
+containers, see [Running in Docker](docker.md)):
 
 1. **agent-order-process**: Processes orders from Waldur
 2. **agent-report**: Reports usage data to Waldur
@@ -270,8 +271,8 @@ offerings:
 
 - The STOMP login uses the offering's static `waldur_api_token`. A configuration that combines
   `stomp_enabled: true` with OIDC-only authentication fails validation, and the agent exits.
-- `global_proxy` does not apply to the STOMP WebSocket yet. If the broker is only reachable
-  through a proxy, set `https_proxy` (or `http_proxy`) in the unit's environment.
+- `global_proxy` applies to the STOMP WebSocket as well, except an `https://` proxy URL, which the
+  WebSocket cannot use. With one, set `https_proxy` (or `http_proxy`) in the unit's environment.
 - `waldur_site_agent -m event_process` still needs `agent-report` for usage reporting.
 
 ## Monitoring and Alerting
