@@ -27,6 +27,7 @@ import os
 import subprocess
 import time
 import types
+from email.utils import parsedate_to_datetime
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -409,6 +410,12 @@ def _evaluate_policy(client, policy_uuid: str, resource_uuid: str | None = None)
     )
 
 
+def _server_time(client) -> int:
+    """The server's current time as a Unix timestamp, from a Date header."""
+    resp = client.get_httpx_client().get("/api/version/")
+    return int(parsedate_to_datetime(resp.headers["date"]).timestamp())
+
+
 def _delete_policy(client, policy_uuid: str):
     """Delete a policy."""
     marketplace_slurm_periodic_usage_policies_destroy.sync_detailed(
@@ -698,6 +705,9 @@ class TestSlurmPolicyE2E:
         policies = TestSlurmPolicyE2E._state.get("policies", {})
         if not policies:
             pytest.skip("No policies from test_02")
+        # Where test_06b starts reading the events of this phase, by the
+        # server's clock: the events are stamped by it, not by this runner.
+        TestSlurmPolicyE2E._state["above_grace_since"] = _server_time(waldur_client)
 
         for cfg in POLICY_CONFIGS:
             # Submit usage that exceeds grace limit relative to effective limit.
@@ -739,6 +749,70 @@ class TestSlurmPolicyE2E:
                     f"[{cfg.id}] Expected pausing above grace "
                     f"(grace={cfg.grace_ratio}), got {res.actions_taken}"
                 )
+
+    # -- Phase 6b: who paused and downscaled them ---------------------------
+
+    def test_06b_actions_attributed_to_system_robot(self, waldur_client):
+        """The pauses of test_06 are the system's, not a person's.
+
+        Only the configs test_06 pauses for the first time count: those with
+        a grace ratio above 0, since at grace 0 test_05 already paused them
+        and test_06 changes nothing. For each, the resource's update event
+        that changed ``paused`` in that phase must name system_robot as the
+        actor and this client's user in ``initiated_by_username``, as
+        cost-policy actions already do. The fix must hold on both paths that
+        evaluate: the staff ``evaluate`` call and the Celery task scheduled
+        when usage is billed, whichever sets the flag first.
+        """
+        resources = TestSlurmPolicyE2E._state.get("resources", {})
+        since = TestSlurmPolicyE2E._state.get("above_grace_since")
+        if not resources or since is None:
+            pytest.skip("No resources or no above-grace phase from test_06")
+        newly_paused = [cfg for cfg in POLICY_CONFIGS if cfg.grace_ratio > 0]
+        if not newly_paused:
+            pytest.skip("No config with a grace ratio above 0")
+        http = waldur_client.get_httpx_client()
+        me = http.get("/api/users/me/")
+        me.raise_for_status()
+        username = me.json()["username"]
+
+        problems = []
+        for cfg in newly_paused:
+            res = resources[cfg.id]
+            api_root = res["offering_url"].split("/api/", 1)[0]
+            scope = f"{api_root}/api/marketplace-resources/{res['resource_uuid']}/"
+            resp = http.get(
+                "/api/events/",
+                params={
+                    "scope": scope,
+                    "created_from": since,
+                    "event_type": "marketplace_resource_update_succeeded",
+                    "page_size": 100,
+                },
+            )
+            resp.raise_for_status()
+            # "Field 'paused'" when it is the first changed field, "field
+            # 'paused'" after; other changes to the resource are not ours.
+            events = [
+                e
+                for e in resp.json()
+                if "field 'paused'" in (e.get("message") or "").lower()
+            ]
+            if not events:
+                # The query is wrong, or test_06 did not pause it.
+                pytest.fail(f"[{cfg.id}] no event changing 'paused' found for {scope}")
+            for e in events:
+                ctx = e.get("context") or {}
+                actor = ctx.get("user_username")
+                initiator = ctx.get("initiated_by_username")
+                if actor != "system_robot" or initiator != username:
+                    problems.append(
+                        f"[{cfg.id}] pause: actor={actor} initiated_by={initiator} "
+                        f"(expected system_robot / {username})"
+                    )
+        for problem in problems:
+            logger.warning("attribution: %s", problem)
+        assert not problems, "\n".join(problems)
 
     # -- Phase 7: Partial recovery — drop from paused to downscaled-only -----
 
