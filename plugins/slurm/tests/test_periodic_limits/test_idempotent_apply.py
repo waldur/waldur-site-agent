@@ -166,3 +166,31 @@ class TestIdempotentProductionApply:
         backend.client.set_account_fairshare.assert_not_called()
         backend.client.set_account_limits.assert_not_called()
         backend.client.reset_raw_usage.assert_called_once_with(ACCOUNT)
+
+
+class TestNoneLimitTypeApply:
+    """limit_type 'none': Waldur sends no limit key and the agent writes no TRES limit."""
+
+    @pytest.fixture
+    def backend(self):
+        config = {"periodic_limits": {"enabled": True, "emulator_mode": False}}
+        backend = SlurmBackend(config, {})
+        backend.client = MagicMock(spec=SlurmClient)
+        backend.client.executed_commands = []
+        return backend
+
+    def test_none_limit_type_applies_fairshare_and_reset_only(self, backend):
+        backend.client.get_account_fairshare.return_value = 500
+        # A limit left from resource creation must not be touched.
+        backend.client.get_account_limits.return_value = _limits(
+            grp_tres_mins={"billing": "119400"}
+        )
+
+        settings = {"fairshare": 666, "reset_raw_usage": True, "limit_type": "none"}
+        result = backend.apply_periodic_settings(ACCOUNT, settings)
+
+        assert result["success"] is True
+        backend.client.set_account_fairshare.assert_called_once_with(ACCOUNT, 666)
+        backend.client.reset_raw_usage.assert_called_once_with(ACCOUNT)
+        backend.client.set_account_limits.assert_not_called()
+        backend.client.set_resource_limits.assert_not_called()

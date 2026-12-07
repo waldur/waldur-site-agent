@@ -279,6 +279,68 @@ class TestSlurmAccountDiagnosticService:
         assert mem_unit.slurm_value == 10000
         assert mem_unit.unit_factor == 1000.0
 
+    def test_calculate_expected_settings_none_limit_type(
+        self,
+        mock_offering: Offering,
+        mock_slurm_client: MagicMock,
+        mock_waldur_client: MagicMock,
+    ) -> None:
+        """limit_type 'none' expects no TRES limits, from policy or resource."""
+        service = SlurmAccountDiagnosticService(
+            slurm_client=mock_slurm_client,
+            waldur_client=mock_waldur_client,
+            offering=mock_offering,
+        )
+
+        waldur_info = WaldurResourceInfo(
+            exists=True,
+            uuid="resource-uuid",
+            limits={"cpu": 100, "mem": 10},
+        )
+        policy_info = PolicyInfo(
+            exists=True,
+            limit_type="none",
+            component_limits=[{"type": "cpu", "limit": 100}],
+        )
+
+        expected = service.calculate_expected_settings(waldur_info, policy_info)
+
+        assert expected is not None
+        assert expected.limit_type == "none"
+        assert expected.limits == {}
+        assert expected.unit_info == {}
+        assert expected.qos == "normal"
+
+    def test_compare_settings_none_limit_type_ignores_existing_limits(
+        self,
+        mock_offering: Offering,
+        mock_slurm_client: MagicMock,
+        mock_waldur_client: MagicMock,
+    ) -> None:
+        """A GrpTRESMins left on the account is not a mismatch for a 'none' policy."""
+        service = SlurmAccountDiagnosticService(
+            slurm_client=mock_slurm_client,
+            waldur_client=mock_waldur_client,
+            offering=mock_offering,
+        )
+        waldur_info = WaldurResourceInfo(
+            exists=True, uuid="resource-uuid", limits={"cpu": 100}
+        )
+        policy_info = PolicyInfo(exists=True, limit_type="none")
+        expected = service.calculate_expected_settings(waldur_info, policy_info)
+        assert expected is not None
+
+        slurm_info = SlurmAccountInfo(
+            exists=True,
+            name="test_account",
+            qos="normal",
+            grp_tres_mins={"cpu": "6000"},
+        )
+        comparisons = service.compare_settings(slurm_info, expected, "test_account")
+
+        assert not [c for c in comparisons if "TRES" in c.field]
+        assert all(c.status != DiagnosticStatus.MISMATCH for c in comparisons)
+
     def test_calculate_expected_settings_no_policy(
         self,
         mock_offering: Offering,
