@@ -169,6 +169,11 @@ Run core tests:
         - waldur_site_agent/**/*
         # tests/test_plugin_catalogue.py checks every plugin's settings for unmarked secrets
         - plugins/*/waldur_site_agent_*/schemas.py
+        # tests/test_docs_config_examples.py loads every config example in the
+        # Markdown and the example files; a docs-only MR could otherwise break main
+        - "**/*.md"
+        - examples/**/*
+        - plugins/*/examples/**/*
         - pyproject.toml
         - uv.lock
         - .gitlab-ci.yml

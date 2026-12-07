@@ -119,11 +119,14 @@ With the configuration in Waldur, the file on the agent's host holds only how to
 the RGW admin keys. Everything else is edited in Waldur, and an agent restart applies it (see
 [`configuration_source`](configuration.md#configuration_source)).
 
-Write this block to a file, with your offering UUID and gateway address:
+Write this block to a file, with your offering UUID and gateway address. The import ignores
+`waldur_api_url` and `waldur_offering_uuid`, which stay in the agent's own file (step 5); with them
+the block is also a complete configuration you could run as is, without Waldur holding it:
 
 ```yaml
 offerings:
   - name: "Ceph S3"
+    waldur_api_url: "https://waldur.example.com/api/"
     waldur_offering_uuid: "<offering UUID>"
     backend_type: "ceph_s3"
     order_processing_backend: "ceph_s3"
@@ -171,6 +174,10 @@ Leave the component keys out if you did not create those components in step 2.
 ## 5. Write the agent's file
 
 On the agent's host, in `/etc/waldur-site-agent/config.yaml`:
+
+<!-- The docs check's stand-in Waldur serves a SLURM offering, which refuses Ceph's secret keys;
+this block was run against a Waldur serving the Ceph offering. -->
+<!-- docs-check: skip -->
 
 ```yaml
 timezone: "UTC"                     # the timezone Waldur bills in
