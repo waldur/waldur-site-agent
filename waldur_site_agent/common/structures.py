@@ -242,6 +242,15 @@ class Offering(BaseModel):
             "identity-bridge / federation."
         ),
     )
+    release_changes_enabled: bool = Field(
+        default=False,
+        description=(
+            "Carry out release changes of the offering's resources. Takes effect only "
+            "with an order-processing backend that supports them; the agent then "
+            "reports the release_changes capability to Waldur, which lets the "
+            "offering publish releases."
+        ),
+    )
     verify_ssl: bool = Field(default=True, description="Verify SSL certificates")
     omit_anomalous_usage_components: bool = Field(
         default=False,

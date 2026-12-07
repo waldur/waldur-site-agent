@@ -1877,16 +1877,16 @@ wheels = [
 
 [[package]]
 name = "waldur-api-client"
-version = "8.1.5rc4.dev20261126075526"
+version = "8.1.5rc9.dev20261207173140"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
     { name = "httpx" },
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fb/55/2977f45a7eaec0e237f50a8f726ed87bf49d62a130843bba136f89605cbf/waldur_api_client-8.1.5rc4.dev20261126075526.tar.gz", hash = "sha256:4d0d4af0c103c71ec48900c2575f514ccd1cb291701ce3acc24df76e205bcd52", size = 3286008, upload-time = "2026-11-26T07:58:33.15Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/74/17233183addc1c5b5b3a4fcf13ca14c1e23483f6124e3adcb633106606df/waldur_api_client-8.1.5rc9.dev20261207173140.tar.gz", hash = "sha256:fe3d33dea8acb845b1ede12b2cf151c7fafcb5c0480be9a16a67f98b4eedcfe7", size = 3391979, upload-time = "2026-12-07T18:07:54.146Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b9/d7/dafb4a2bb04052e59d6b43584a555ae1523c41ef863383d58fe31e3a8bbc/waldur_api_client-8.1.5rc4.dev20261126075526-py3-none-any.whl", hash = "sha256:7998d0287ea08d2c532508806f5be33fff927a46937472ce2319d8cce7947862", size = 9320793, upload-time = "2026-11-26T07:58:36.589Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/c1/e91e0ccf6cdc3c43335ceb0fd97cf83c4a6f6635595d45e73233f9ddddd2/waldur_api_client-8.1.5rc9.dev20261207173140-py3-none-any.whl", hash = "sha256:6641a48f37d0faa08956cdbf491c8199cd2e11f1475aef554d764ea42c9fb5c8", size = 9578072, upload-time = "2026-12-07T18:07:57.762Z" },
 ]
 
 [[package]]
@@ -1931,7 +1931,7 @@ requires-dist = [
     { name = "sentry-sdk", specifier = "==2.8.0" },
     { name = "stomp-py", specifier = ">=8.2.0,<9" },
     { name = "structlog", specifier = ">=25.4.0" },
-    { name = "waldur-api-client", specifier = "==8.1.5rc4.dev20261126075526" },
+    { name = "waldur-api-client", specifier = "==8.1.5rc9.dev20261207173140" },
 ]
 
 [package.metadata.requires-dev]

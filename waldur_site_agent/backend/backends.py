@@ -134,6 +134,21 @@ class BaseBackend(ABC):
     # the order as not yet submitted and runs it anew. None keeps backend_id as it is.
     failed_pending_order_prefix: str | None = None
 
+    # Whether the backend puts a resource on a release of its offering and moves it
+    # to another. Waldur holds a resource's release as the reserved option
+    # "release_version" in the resource's options: the ordered release from the
+    # moment a create order is placed, so the create and restore paths read it from
+    # waldur_resource.options (a restore order's attributes keep the release the
+    # resource was created with). A release change is an update order whose
+    # new_options hold only {"release_version": <target>}. A backend that sets this
+    # acts on that key in update_resource_options (or in update_resource, with
+    # handles_update_orders) and raises when the move fails. Set it on the class:
+    # the agent reads it without building the backend.
+    # The agent reports the capability to Waldur only when the offering also sets
+    # release_changes_enabled, and errs a release change it cannot carry out
+    # instead of completing it.
+    supports_release_changes: bool = False
+
     # Whether the backend manages resource API keys. The agent — not Waldur — mints
     # them: it applies a key to the backend first and only then reports the value, so
     # a key Waldur stores is always one the backend already accepts.
@@ -1597,7 +1612,9 @@ class BaseBackend(ABC):
         option has to act here, before that.
 
         The default acts on nothing and says so, which keeps an offering whose
-        options are informational working as before.
+        options are informational working as before. A release change is the
+        exception: its ``new_options`` hold ``release_version``, and a backend
+        that does not act on it fails the order (see ``supports_release_changes``).
 
         Args:
             waldur_resource: The resource as Waldur holds it, old options included.

@@ -35,6 +35,7 @@ SERVED = {
         "stomp_enabled": False,
         "resource_import_enabled": True,
         "omit_anomalous_usage_components": True,
+        "release_changes_enabled": True,
         "backend_settings": {
             "default_account": "root",
             "customer_prefix": "c_",
@@ -113,6 +114,7 @@ def test_offering_loads_what_waldur_serves_with_local_secrets(endpoint, served):
     assert offering.stomp_enabled is False
     assert offering.resource_import_enabled is True
     assert offering.omit_anomalous_usage_components is True
+    assert offering.release_changes_enabled is True
     assert offering.policy_settings == data["policy_settings"]
     expected_settings = copy.deepcopy(data["backend_settings"])
     expected_settings["ldap"]["bind_password"] = "s3cret"

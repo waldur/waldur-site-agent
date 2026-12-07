@@ -22,7 +22,7 @@ dependencies = [
     "python-socks>=2.4,<3",
     "pydantic>=2.0.0",
     "structlog>=25.4.0",
-    "waldur-api-client==8.1.5rc4.dev20261126075526",
+    "waldur-api-client==8.1.5rc9.dev20261207173140",
 ]
 
 [project.urls]
