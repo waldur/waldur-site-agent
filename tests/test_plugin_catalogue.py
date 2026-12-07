@@ -38,6 +38,12 @@ CREDENTIAL_WORDS = {
 # name elsewhere. Each needs a reason; adding a real credential here instead of
 # marking it leaks it into Waldur.
 NOT_SECRET = {
+    "waldur_site_agent_gitlab_pipeline.schemas.GitLabPipelineBackendSettingsSchema.concurrency_key": (
+        "template naming the lock pipelines share, not a key"
+    ),
+    "waldur_site_agent_gitlab_pipeline.schemas.GitLabPipelineBackendSettingsSchema.gitlab_token_type": (
+        "how the token is sent (private or oauth), not the token"
+    ),
     "waldur_site_agent_envoy_ai_gateway.schemas.EnvoyAIGatewayBackendSettingsSchema.apikey_secret": (
         "name of the Kubernetes Secret holding the keys, not a key"
     ),
@@ -145,6 +151,7 @@ SENSITIVE_PHRASES = ("user_data",)
 # reason; adding a real endpoint, path or access setting here lets anyone who may
 # edit the offering point the agent elsewhere or widen what it grants.
 NOT_SENSITIVE = {
+    "OutputsSpec.endpoints": "a list of blocks; each endpoint's URL is marked",
     "WelcomeEmailSchema.from_address": "sender address written into the mail, not a server",
     "HomedirQuotaConfig.max_files": "a count of files (the CephFS inode quota), not a path",
     "SlurmBackendSettingsSchema.hostname": (

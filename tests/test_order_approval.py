@@ -180,3 +180,77 @@ def test_pending_order_stays_pending(
     # Neither approve nor reject should be called
     mock_approve.sync_detailed.assert_not_called()
     mock_reject.sync_detailed.assert_not_called()
+
+
+@mock.patch(
+    "waldur_site_agent.common.processors.marketplace_orders_set_state_erred"
+)
+@mock.patch(
+    "waldur_site_agent.common.processors.marketplace_orders_approve_by_provider"
+)
+@mock.patch(
+    "waldur_site_agent.common.processors.marketplace_orders_reject_by_provider"
+)
+def test_pending_order_rejected_with_reason(
+    mock_reject, mock_approve, mock_erred, mock_order, mock_resource_backend
+):
+    """OrderRejectedError rejects the order and passes its message as the comment."""
+    from waldur_site_agent.backend.exceptions import OrderRejectedError
+    from waldur_site_agent.common.processors import OfferingOrderProcessor
+
+    mock_resource_backend.evaluate_pending_order.side_effect = OrderRejectedError(
+        "team name 'shared' is reserved"
+    )
+    mock_reject.sync_detailed.return_value = mock.Mock(status_code=200)
+
+    processor = OfferingOrderProcessor.__new__(OfferingOrderProcessor)
+    processor.waldur_rest_client = mock.Mock()
+    processor.offering = mock.Mock()
+    processor.offering.uuid = "offering-uuid"
+    processor.resource_backend = mock_resource_backend
+    processor.expose_backend_error_details = True
+
+    processor.process_order(mock_order)
+
+    mock_approve.sync_detailed.assert_not_called()
+    mock_erred.sync_detailed.assert_not_called()
+    mock_reject.sync_detailed.assert_called_once()
+    body = mock_reject.sync_detailed.call_args.kwargs["body"]
+    assert body.provider_rejection_comment == "team name 'shared' is reserved"
+
+
+@mock.patch(
+    "waldur_site_agent.common.processors.marketplace_orders_set_state_erred"
+)
+@mock.patch(
+    "waldur_site_agent.common.processors.marketplace_orders_approve_by_provider"
+)
+@mock.patch(
+    "waldur_site_agent.common.processors.marketplace_orders_reject_by_provider"
+)
+def test_a_rejection_waldur_refuses_is_logged(
+    mock_reject, mock_approve, mock_erred, mock_order, mock_resource_backend, caplog
+):
+    """The order stays pending and is evaluated again; the log says why."""
+    from waldur_site_agent.backend.exceptions import OrderRejectedError
+    from waldur_site_agent.common.processors import OfferingOrderProcessor
+
+    mock_resource_backend.evaluate_pending_order.side_effect = OrderRejectedError("reserved")
+    mock_reject.sync_detailed.return_value = mock.Mock(
+        status_code=409, content=b'{"detail": "Order is not pending"}'
+    )
+
+    processor = OfferingOrderProcessor.__new__(OfferingOrderProcessor)
+    processor.waldur_rest_client = mock.Mock()
+    processor.offering = mock.Mock()
+    processor.offering.uuid = "offering-uuid"
+    processor.resource_backend = mock_resource_backend
+    processor.expose_backend_error_details = True
+
+    with caplog.at_level("WARNING"):
+        processor.process_order(mock_order)
+
+    assert "did not reject order" in caplog.text
+    assert "409" in caplog.text
+    assert "Order is not pending" in caplog.text
+    mock_erred.sync_detailed.assert_not_called()

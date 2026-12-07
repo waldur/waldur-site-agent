@@ -4,7 +4,7 @@
 
 Waldur Site Agent is a stateless Python application that synchronizes
 data between Waldur Mastermind and service provider backends. It uses a
-**uv workspace** with a core package and 22 plugin packages under
+**uv workspace** with a core package and 23 plugin packages under
 `plugins/` (the README plugin table lists them all).
 
 ## Repository Structure
@@ -14,7 +14,7 @@ pyproject.toml                  # Core package (waldur-site-agent)
 waldur_site_agent/              # Core source code
 plugins/                        # Plugin packages (own pyproject.toml)
   azure/  basic_username_management/  ceph-s3/  cscs-dwdi/
-  digitalocean/  envoy-ai-gateway/  harbor/  k8s-ut-namespace/
+  digitalocean/  envoy-ai-gateway/  gitlab-pipeline/  harbor/  k8s-ut-namespace/
   keycloak-client/  ldap/  ldap-client/  ldap-roles/  litellm/
   moab/  mup/  nextcloud/  okd/  opennebula/  rancher/
   rancher-kc-crd/  slurm/  waldur/

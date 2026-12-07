@@ -356,6 +356,7 @@ class OfferingBaseProcessor(abc.ABC):
             )
 
         self.resource_backend.timezone = timezone
+        self.resource_backend.waldur_rest_client = waldur_rest_client
 
         if self.resource_backend.backend_type == BackendType.UNKNOWN.value:
             raise backend_exceptions.BackendError(
@@ -1136,9 +1137,28 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             if order.state == OrderState.EXECUTING:
                 logger.info("Order is executing already, no need for approval")
             elif order.state == OrderState.PENDING_PROVIDER:
-                decision = self.resource_backend.evaluate_pending_order(
-                    order, self.waldur_rest_client
-                )
+                try:
+                    decision = self.resource_backend.evaluate_pending_order(
+                        order, self.waldur_rest_client
+                    )
+                except backend_exceptions.OrderRejectedError as rejection:
+                    logger.info("Rejecting the order: %s", rejection)
+                    rejection_response = marketplace_orders_reject_by_provider.sync_detailed(
+                        client=self.waldur_rest_client,
+                        uuid=order.uuid.hex,
+                        body=OrderProviderRejectionRequest(
+                            provider_rejection_comment=str(rejection)
+                        ),
+                    )
+                    if not 200 <= int(rejection_response.status_code) < 300:  # noqa: PLR2004
+                        logger.warning(
+                            "Waldur did not reject order %s (%s): %s; it is evaluated "
+                            "again in the next cycle",
+                            order.uuid,
+                            int(rejection_response.status_code),
+                            rejection_response.content[:500].decode(errors="replace"),
+                        )
+                    return
                 if decision == PendingOrderDecision.ACCEPT:
                     logger.info("Approving the order")
                     approval_response = marketplace_orders_approve_by_provider.sync_detailed(
@@ -1632,12 +1652,39 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         if not order_backend_id:
             return None
 
-        if self.resource_backend.check_pending_order(order_backend_id):
+        failed_prefix = self.resource_backend.failed_pending_order_prefix
+        if failed_prefix and order_backend_id.startswith(failed_prefix):
+            # The tracked operation failed and Waldur retried the order: run it again.
+            # Also reached when the prefix was written but erring the order then
+            # failed (the API was down): the order is still executing, and the
+            # operation reruns without a Retry. Backends that set the prefix must
+            # therefore tolerate a rerun, as they must for a Retry.
+            logger.info("Order %s was retried after %s failed", order.uuid, order_backend_id)
+            return None
+
+        try:
+            done = self.resource_backend.check_pending_order(order_backend_id)
+        except backend_exceptions.BackendError:
+            if failed_prefix:
+                self._mark_async_target_order_failed(order, failed_prefix + order_backend_id)
+            raise
+        if done:
             logger.info("Target order %s completed successfully", order_backend_id)
             return True
 
         logger.info("Target order %s still pending", order_backend_id)
         return False
+
+    def _mark_async_target_order_failed(self, order: OrderDetails, failed_id: str) -> None:
+        """Record on the order that its tracked operation failed, so a retry reruns it."""
+        try:
+            marketplace_orders_set_backend_id.sync(
+                client=self.waldur_rest_client,
+                uuid=order.uuid,
+                body=OrderBackendIDRequest(backend_id=failed_id),
+            )
+        except Exception:
+            logger.exception("Unable to mark order %s as failed (%s)", order.uuid, failed_id)
 
     def _submit_async_target_order(self, order: OrderDetails, pending_order_id: str) -> bool:
         """Record target order UUID on the source order and keep it EXECUTING."""
@@ -1684,6 +1731,9 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 )
                 self.resource_backend.sync_resource_effective_id(
                     waldur_resource, self.waldur_rest_client
+                )
+                self.resource_backend.on_async_order_done(
+                    order, waldur_resource, self.waldur_rest_client
                 )
             return async_status
 
@@ -1773,7 +1823,24 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         """
         async_status = self._poll_async_target_order(order)
         if async_status is not None:
+            if async_status:
+                waldur_resource = marketplace_provider_resources_retrieve.sync(
+                    uuid=order.marketplace_resource_uuid, client=self.waldur_rest_client
+                )
+                self.resource_backend.on_async_order_done(
+                    order, waldur_resource, self.waldur_rest_client
+                )
             return async_status
+
+        if self.resource_backend.handles_update_orders:
+            waldur_resource = marketplace_provider_resources_retrieve.sync(
+                uuid=order.marketplace_resource_uuid, client=self.waldur_rest_client
+            )
+            logger.info("Applying update order %s to %s", order.uuid, order.resource_name)
+            pending_order_id = self.resource_backend.update_resource(waldur_resource, order)
+            if pending_order_id and self.resource_backend.supports_async_orders:
+                return self._submit_async_target_order(order, pending_order_id)
+            return True
 
         logger.info("Updating limits for %s", order.resource_name)
         resource_uuid = order.marketplace_resource_uuid
@@ -3639,6 +3706,10 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
                 logger.info("Restoring is skipped")
 
         resource_metadata = self.resource_backend.get_resource_metadata(waldur_resource.backend_id)
+        if resource_metadata is None:
+            # The backend writes the metadata itself and cannot rebuild it from
+            # the backend ID; overwriting would erase what it wrote.
+            return
         # Waldur saves the whole resource on every set_backend_metadata, so a
         # steady-state cycle would rewrite each resource for nothing. The
         # membership fetch always requests backend_metadata; a resource that
