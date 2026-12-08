@@ -14,7 +14,7 @@ from waldur_site_agent.common.processors import OfferingOrderProcessor
 from .conftest import make_order, make_resource
 
 PROCESSORS = "waldur_site_agent.common.processors"
-BACKEND = "waldur_site_agent_gitlab_pipeline.backend"
+BACKEND = "waldur_site_agent_gitlab_pipeline.base"
 
 
 @pytest.fixture()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 from datetime import datetime
@@ -31,11 +32,15 @@ FAILURE_STATUSES = frozenset({"failed", "canceled", "skipped"})
 _MAX_PAGES = 20
 
 
-class GitLabForbiddenError(BackendError):
+class GitLabRequestError(BackendError):
+    """GitLab refused a request; trying it again unchanged will not help."""
+
+
+class GitLabForbiddenError(GitLabRequestError):
     """The token may not do this (HTTP 403)."""
 
 
-class GitLabNotFoundError(BackendError):
+class GitLabNotFoundError(GitLabRequestError):
     """The object does not exist, or the token cannot see it (HTTP 404)."""
 
 
@@ -94,7 +99,7 @@ class GitLabClient:
             raise GitLabNotFoundError(msg)
         if response.is_error:
             msg = f"GitLab rejected {method} {path} ({response.status_code}): {_message(response)}"
-            raise BackendError(msg)
+            raise GitLabRequestError(msg)
         return response
 
     def _paginated(
@@ -218,6 +223,125 @@ class GitLabClient:
         """One file from a job's artifacts archive."""
         path = quote(artifact_path.lstrip("/"), safe="/")
         return self._request("GET", f"/jobs/{job_id}/artifacts/{path}").content
+
+    # ------------------------------------------------------------------
+    # Repository, merge requests and branch pipelines
+    # ------------------------------------------------------------------
+
+    def get_file(self, path: str, ref: str) -> str | None:
+        """The text of a file on ``ref``; None when there is no such file."""
+        try:
+            response = self._request(
+                "GET", f"/repository/files/{quote(path, safe='')}/raw", params={"ref": ref}
+            )
+        except GitLabNotFoundError:
+            return None
+        return response.content.decode("utf-8", errors="replace")
+
+    def branch_exists(self, branch: str) -> bool:
+        """Whether the branch exists."""
+        try:
+            self._request("GET", f"/repository/branches/{quote(branch, safe='')}")
+        except GitLabNotFoundError:
+            return False
+        return True
+
+    def delete_branch(self, branch: str) -> None:
+        """Delete a branch; one that is already gone is fine."""
+        with contextlib.suppress(GitLabNotFoundError):
+            self._request("DELETE", f"/repository/branches/{quote(branch, safe='')}")
+
+    def create_commit(
+        self,
+        branch: str,
+        message: str,
+        actions: list[dict[str, str]],
+        start_branch: str | None = None,
+        *,
+        force: bool = False,
+    ) -> dict:
+        """Commit file actions (create, update, delete) to ``branch`` in one commit.
+
+        With ``start_branch`` the branch is created from it; with ``force`` too, an
+        existing branch is replaced by the new commit on top of ``start_branch``.
+        """
+        body: dict[str, Any] = {"branch": branch, "commit_message": message, "actions": actions}
+        if start_branch:
+            body["start_branch"] = start_branch
+        if force:
+            body["force"] = True
+        return self._request("POST", "/repository/commits", json=body).json()
+
+    def list_merge_requests(self, source_branch: str, target_branch: str) -> list[dict]:
+        """Merge requests from ``source_branch`` into ``target_branch``, newest first."""
+        return self._paginated(
+            "/merge_requests",
+            {
+                "source_branch": source_branch,
+                "target_branch": target_branch,
+                "state": "all",
+                "order_by": "created_at",
+                "sort": "desc",
+            },
+        )
+
+    def list_open_merge_requests(self, target_branch: str) -> list[dict]:
+        """Open merge requests into ``target_branch``, newest first."""
+        return self._paginated(
+            "/merge_requests",
+            {
+                "target_branch": target_branch,
+                "state": "opened",
+                "order_by": "created_at",
+                "sort": "desc",
+            },
+        )
+
+    def close_merge_request(self, iid: int) -> dict:
+        """Close a merge request without merging it."""
+        return self._request("PUT", f"/merge_requests/{iid}", json={"state_event": "close"}).json()
+
+    def get_merge_request(self, iid: int) -> dict:
+        """One merge request of the project, by its IID."""
+        return self._request("GET", f"/merge_requests/{iid}").json()
+
+    def create_merge_request(
+        self,
+        source_branch: str,
+        target_branch: str,
+        title: str,
+        description: str,
+        labels: list[str],
+    ) -> dict:
+        """Open a merge request; its source branch is removed when it is merged."""
+        body: dict[str, Any] = {
+            "source_branch": source_branch,
+            "target_branch": target_branch,
+            "title": title,
+            "description": description,
+            "remove_source_branch": True,
+        }
+        if labels:
+            body["labels"] = ",".join(labels)
+        return self._request("POST", "/merge_requests", json=body).json()
+
+    def list_branch_pipelines(self, ref: str, since: datetime) -> list[dict]:
+        """Pipelines on ``ref`` created at or after ``since``, newest first."""
+        query = {"ref": ref, "order_by": "id", "sort": "desc"}
+
+        def older(pipeline: dict) -> bool:
+            return bool(pipeline.get("created_at")) and _created(pipeline) < since
+
+        return self._paginated("/pipelines", query, stop=older)
+
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        """Whether commit ``ancestor`` is ``descendant`` or one of its ancestors."""
+        if ancestor == descendant:
+            return True
+        response = self._request(
+            "GET", "/repository/merge_base", params={"refs[]": [ancestor, descendant]}
+        )
+        return response.json().get("id") == ancestor
 
 
 def _created(pipeline: dict) -> datetime:

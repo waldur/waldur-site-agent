@@ -1,7 +1,7 @@
 [project]
 name = "waldur-site-agent-gitlab-pipeline"
 version = "1.0.8rc19"
-description = "GitLab CI/CD pipeline plugin (provisions resources by running pipelines)"
+description = "GitLab plugin (provisions resources by running pipelines or opening merge requests)"
 readme = "README.md"
 authors = [{ name = "OpenNode Team", email = "info@opennodecloud.com" }]
 requires-python = ">=3.10, <4"
@@ -21,9 +21,11 @@ waldur-site-agent = { workspace = true }
 # Entry points for exporting backends
 [project.entry-points."waldur_site_agent.backends"]
 gitlab-pipeline = "waldur_site_agent_gitlab_pipeline.backend:GitLabPipelineBackend"
+gitlab-merge-request = "waldur_site_agent_gitlab_pipeline.merge_request:GitLabMergeRequestBackend"
 
 [project.entry-points."waldur_site_agent.backend_settings_schemas"]
 gitlab-pipeline = "waldur_site_agent_gitlab_pipeline.schemas:GitLabPipelineBackendSettingsSchema"
+gitlab-merge-request = "waldur_site_agent_gitlab_pipeline.schemas:GitLabMergeRequestBackendSettingsSchema"
 
 [tool.ruff]
 extend = "../../pyproject.toml"
