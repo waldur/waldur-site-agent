@@ -594,7 +594,7 @@ plugins in this repository):
 | `azure` | `waldur-site-agent-azure` | Azure virtual machines |
 | `digitalocean` | `waldur-site-agent-digitalocean` | DigitalOcean droplets |
 | `harbor` | `waldur-site-agent-harbor` | Harbor registry projects |
-| `gitlab-pipeline` | `waldur-site-agent-gitlab-pipeline` | Any resource a GitLab CI/CD pipeline provisions |
+| `gitlab-pipeline`, `gitlab-merge-request` | `waldur-site-agent-gitlab-pipeline` | Any resource a GitLab CI/CD pipeline provisions, or a merge request to a GitOps repository |
 | `nextcloud` | `waldur-site-agent-nextcloud` | Nextcloud |
 | `ceph_s3`, `croit_usage`, `rgw_usage` | `waldur-site-agent-ceph-s3` | Ceph S3 users and buckets; usage reporting from croit or from RGW itself |
 | `litellm`, `litellm-usage` | `waldur-site-agent-litellm` | LiteLLM virtual keys; usage reporting |

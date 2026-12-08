@@ -44,6 +44,9 @@ NOT_SECRET = {
     "waldur_site_agent_gitlab_pipeline.schemas.GitLabPipelineBackendSettingsSchema.gitlab_token_type": (
         "how the token is sent (private or oauth), not the token"
     ),
+    "waldur_site_agent_gitlab_pipeline.schemas.GitLabMergeRequestBackendSettingsSchema.gitlab_token_type": (
+        "how the token is sent (private or oauth), not the token"
+    ),
     "waldur_site_agent_envoy_ai_gateway.schemas.EnvoyAIGatewayBackendSettingsSchema.apikey_secret": (
         "name of the Kubernetes Secret holding the keys, not a key"
     ),

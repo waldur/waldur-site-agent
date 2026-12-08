@@ -173,7 +173,7 @@ For contributors:
 | [cscs-dwdi](plugins/cscs-dwdi/README.md) | [`waldur-site-agent-cscs-dwdi`](https://pypi.org/project/waldur-site-agent-cscs-dwdi/) | CSCS-DWDI reporting plugin |
 | [digitalocean](plugins/digitalocean/README.md) | [`waldur-site-agent-digitalocean`](https://pypi.org/project/waldur-site-agent-digitalocean/) | DigitalOcean plugin |
 | [envoy-ai-gateway](plugins/envoy-ai-gateway/README.md) | [`waldur-site-agent-envoy-ai-gateway`](https://pypi.org/project/waldur-site-agent-envoy-ai-gateway/) | Envoy AI Gateway (API keys + usage reporting) plugin |
-| [gitlab-pipeline](plugins/gitlab-pipeline/README.md) | [`waldur-site-agent-gitlab-pipeline`](https://pypi.org/project/waldur-site-agent-gitlab-pipeline/) | GitLab CI/CD pipeline plugin (provisions resources by running pipelines) |
+| [gitlab-pipeline](plugins/gitlab-pipeline/README.md) | [`waldur-site-agent-gitlab-pipeline`](https://pypi.org/project/waldur-site-agent-gitlab-pipeline/) | GitLab plugin (provisions resources by running pipelines or opening merge requests) |
 | [harbor](plugins/harbor/README.md) | [`waldur-site-agent-harbor`](https://pypi.org/project/waldur-site-agent-harbor/) | Harbor container registry plugin |
 | [k8s-ut-namespace](plugins/k8s-ut-namespace/README.md) | [`waldur-site-agent-k8s-ut-namespace`](https://pypi.org/project/waldur-site-agent-k8s-ut-namespace/) | Kubernetes ManagedNamespace plugin (backends `k8s-namespace`, `k8s-ut-namespace`) |
 | [keycloak-client](plugins/keycloak-client/README.md) | [`waldur-site-agent-keycloak-client`](https://pypi.org/project/waldur-site-agent-keycloak-client/) | Shared Keycloak client for Waldur Site Agent plugins |

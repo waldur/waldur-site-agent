@@ -14,7 +14,7 @@ from waldur_site_agent_gitlab_pipeline.schemas import ParamSpec
 
 from .conftest import ORDER_UUID, RESOURCE_UUID, make_order, make_resource
 
-MODULE = "waldur_site_agent_gitlab_pipeline.backend"
+MODULE = "waldur_site_agent_gitlab_pipeline.base"
 SETUP_JOB = ("cluster-setup", "manual", "setup")
 DEPLOY_JOB = ("cluster-deploy", "created", "trigger")
 

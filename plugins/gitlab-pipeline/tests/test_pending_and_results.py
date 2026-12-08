@@ -12,7 +12,7 @@ from waldur_site_agent.backend.exceptions import BackendError, OrderRejectedErro
 
 from .conftest import RESOURCE_UUID, make_order, make_resource
 
-MODULE = "waldur_site_agent_gitlab_pipeline.backend"
+MODULE = "waldur_site_agent_gitlab_pipeline.base"
 
 
 # ---------------------------------------------------------------- evaluation

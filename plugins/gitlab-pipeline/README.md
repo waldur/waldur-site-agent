@@ -10,6 +10,13 @@ Nothing about the pipelines is hardcoded. An offering maps Waldur data to the
 variables its pipeline expects in the agent configuration, so a new
 pipeline-backed offering needs configuration, not code.
 
+The same package has a second backend, `gitlab-merge-request`, for providers
+that keep their infrastructure as files in a GitOps repository: each order
+opens a merge request with the resource's files instead of running a pipeline.
+See [Merge requests to a GitOps repository](#merge-requests-to-a-gitops-repository).
+Params, the backend ID, the rules checked before an order runs and outputs work
+the same in both.
+
 ## How an order runs
 
 ```mermaid
@@ -318,8 +325,10 @@ per-offering variable mapping in the agent.
             url: "https://{{ outputs.api_vip }}:6443"
 ```
 
-When a create or update pipeline succeeds, the agent reads the file from the
-job's artifacts (`artifacts:paths`, not `artifacts:reports`), stores it as
+`artifact_path` is a template, so one job can publish every resource's results
+(`outputs/{{ resource_id }}.json`). It used to be a literal path: an existing
+value holding `{{` or `{%` is now rendered. When a create or update pipeline succeeds,
+the agent reads the file from the job's artifacts (`artifacts:paths`, not `artifacts:reports`), stores it as
 `backend_metadata.outputs` on the resource, and sets the rendered endpoints.
 Endpoint templates see the same context as the pipeline's variables (every
 param; for an update, the resource as the order leaves it) plus `outputs`. A
@@ -376,6 +385,153 @@ order with GitLab's reason.
   warning: success is reported to the consumer as done.
 - Optionally, publish results as a JSON or dotenv file in a job's
   `artifacts:paths`.
+
+## Merge requests to a GitOps repository
+
+With `backend_type: gitlab-merge-request` an order does not run a pipeline.
+The agent commits the resource's own files, rendered from the order, to a
+branch and opens a merge request into the target branch:
+
+```mermaid
+sequenceDiagram
+    participant W as Waldur
+    participant A as Site agent
+    participant G as GitLab
+    W->>A: order (executing)
+    A->>G: commit the resource's files to waldur/<resource>/<order>
+    A->>G: open a merge request into target_branch
+    A->>W: order.backend_id = "<operation>:merge-request:<iid>"
+    Note over G: reviewed and merged by people or auto-merge
+    loop each processing cycle
+        A->>G: merge request state, then target_branch pipelines since the merge
+    end
+    A->>W: order DONE when a deployment containing the change succeeds
+```
+
+```yaml
+    backend_type: gitlab-merge-request
+    order_processing_backend: gitlab-merge-request
+    backend_settings:
+      gitlab_url: https://gitlab.example.com
+      gitlab_token: <PROJECT_ACCESS_TOKEN>   # Developer: push branches, open merge requests
+      project: infrastructure/clusters
+      target_branch: main
+      path_prefix: clusters/                # every file path must be under it
+      resource_id: "{{ params.customer }}/{{ params.name }}"
+      params:
+        customer: {value: "{{ resource.customer_slug }}", frozen: true, required: true,
+                   pattern: "[a-z0-9]([a-z0-9-]*[a-z0-9])?"}
+        name: {value: "{{ resource.slug }}", frozen: true, required: true,
+               pattern: "[a-z0-9]([a-z0-9-]*[a-z0-9])?"}
+        size: {value: "{{ resource.limits.workers | default(1) }}", type: int}
+      files:
+        - path: "clusters/{{ params.customer }}/{{ params.name }}/values.yaml"
+          content: |
+            name: {{ params.name | tojson }}
+            workers: {{ params.size }}
+      operations:
+        create: {title: "Add cluster {{ resource_id }}", labels: [waldur]}
+        update: {title: "Resize cluster {{ resource_id }}"}
+        terminate: {title: "Remove cluster {{ resource_id }}"}
+      outputs:
+        job: publish                        # a job of the deployment pipeline
+        artifact_path: "outputs/{{ resource_id }}.json"   # one file per resource
+        endpoints:
+          - {name: Kubernetes API, url: "https://{{ outputs.api }}:6443"}
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `target_branch` | `main` | Branch merge requests target; its pipelines are the deployment |
+| `branch_prefix` | `waldur/` | Branches are `<prefix><resource UUID>/<order UUID>` |
+| `path_prefix` | — | Directory every rendered file path must be under |
+| `files` | — | The resource's files: `path` and `content` templates |
+| `operations` | — | Per operation: `title`, `description`, `labels`, `commit_message`; `create` is required |
+| `merge_timeout_minutes` | unset | Close a merge request still open after this long and err the order |
+| `deployment_timeout_minutes` | `240` | Err an order with no successful deployment this long after the merge |
+| `start_deployment_on_retry` | `false` | On Retry after a failed deployment, start a pipeline on `target_branch` |
+
+`resource_id`, `params`, `outputs` and the connection settings are as for
+`gitlab-pipeline`; there are no variables, manual jobs or concurrency key.
+
+**Files.** Each resource owns its files, so merge requests of different
+resources do not conflict. A create refuses a file that already exists on the
+target branch, whoever's it is: the order is rejected while it waits for
+approval, and errs otherwise. Update writes every file whose rendered content
+differs from the target branch; an update that changes nothing is done at once,
+without a merge request. Terminate deletes the files that exist, and renders
+only their paths.
+
+Build every path from the backend ID (`resource_id`), or from the values it is
+made of, joined so that two IDs cannot give one path: `/` between slugs works,
+`-` does not (`acme-corp` + `x` and `acme` + `corp-x`). The same goes for the
+`outputs.artifact_path` the deployment writes, or one resource reads another's
+outputs. Uniqueness is checked for the backend ID only, so a path from a value
+the consumer chooses, such as an attribute, could name another resource's file.
+A path that moves leaves the old file behind. A rendered path that is not a
+plain relative path under `path_prefix` (`..`, `//`, a backslash, a control
+character) rejects the order before anything is pushed.
+
+Escape values in content with `tojson`: a name with a newline or a quote must
+not change the file's structure. The description is escaped for you: a line
+that starts with `/` would be a GitLab quick action (`/merge`, `/label`), so
+the agent writes it as `\/`, in code blocks too.
+
+**Merging is not the agent's.** People or auto-merge merge; merge request
+pipelines only validate. While the merge request is open, the order waits; a
+merge request closed without merging errs the order, and Retry opens a new one
+from the current target branch. When `merge_timeout_minutes` runs out the
+agent closes the merge request, so it cannot land after the order failed; one
+merged just as the timeout runs out is followed to its deployment instead.
+Terminating a resource closes its other open merge requests, such as one of a
+failed create or update.
+
+**Done means deployed.** After the merge the agent follows the commit that
+landed: the merge commit, the squash commit, or the merge request's head for
+fast-forward merges. A target-branch pipeline created after the merge deploys
+the change when its commit contains that one (GitLab's merge base). The order
+is done when such a pipeline succeeds, or reaches `manual` with only unplayed
+manual jobs left. A pipeline for the merged commit itself that is cancelled as
+redundant does not matter when a later merge's pipeline deploys both. While
+one of them runs, or waits at a manual gate, the order waits; when the newest
+has failed, the order errs with the failed jobs.
+
+Every deployment pipeline must deploy everything under `path_prefix`, not only
+what its push changed. Do not limit deploy jobs with `rules: changes:`: on a
+branch pipeline GitLab compares with the previous push, so when the pipeline of
+one merge is cancelled for a later one, the later pipeline sees only the later
+merge's files. The agent would then report the first change done although
+nothing deployed it.
+
+**Restarts and retries.** The branch is named after the order, so a restarted
+or retried order picks up its merge request: open, it is followed; merged, its
+deployment is followed. A branch pushed just before the agent stopped gets its
+merge request, without a second commit, when it still holds the files as the
+order renders them; otherwise it is pushed afresh, and deleted when the order no
+longer changes anything. Retrying an order whose deployment failed or timed out
+does not open a new merge request: failed pipelines up to then no longer count,
+and the order completes when a newer one, or the failed one with its jobs
+retried in GitLab, succeeds (and errs when they fail again). Whether a failure
+is newer is decided by GitLab's timestamps alone, so the agent's clock does not
+matter. With `start_deployment_on_retry` the agent starts that pipeline itself,
+once, unless a newer one is already running or has succeeded; this needs a
+token allowed to run pipelines on `target_branch`. A retry restarts
+both timeouts, and the deployment timeout also runs from the start of the
+pipeline being waited for, so a deployment started late gets its full time.
+Merge requests from forks are never followed, whatever their branch is called.
+
+**What consumers see.** Order errors, the resource's backend metadata and its
+endpoints are visible to consumers, so none of them carries a merge request's
+URL, title or content, or the project's path. When GitLab refuses a request,
+the order's error says so and the agent's log has GitLab's answer; a rejection
+for a bad path does not name the path or `path_prefix`. The order's backend ID
+is `<operation>:merge-request:<iid>`, with `:after:<pipeline>:since:<time>` on
+a retry; the provider finds the merge request in GitLab by its branch, and the
+agent logs its URL.
+
+**Token.** Developer is enough to push branches and open merge requests; the
+target branch can stay protected. Reading pipelines and artifacts needs the
+same role.
 
 ## Limitations
 
