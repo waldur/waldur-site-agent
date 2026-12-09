@@ -196,11 +196,19 @@ Install the systemd units as described in the
 - The agent only makes outbound connections: HTTPS to the Waldur API and, in event
   mode, a WebSocket to the STOMP endpoint (`stomp_ws_host` / `stomp_ws_port`). No
   inbound ports are needed.
-- Behind a proxy, set `global_proxy` in the configuration (HTTP or SOCKS5). The STOMP
-  WebSocket does not use it yet; set `https_proxy` in the unit's environment for event
-  mode.
+- Behind a proxy, set `global_proxy` in the configuration (HTTP or SOCKS5); the STOMP
+  WebSocket uses it too.
 - With SELinux enforcing, check `ausearch -m avc -ts recent` if a unit fails to start
   or the agent cannot reach Waldur or the backend.
+
+## Docker
+
+```bash
+docker run --rm opennode/waldur-site-agent:<version> --help
+```
+
+One container per mode, with the configuration mounted read-only. See the
+[Docker guide](docker.md) for the image's contents, TLS and health checks.
 
 ## Kubernetes (Helm)
 

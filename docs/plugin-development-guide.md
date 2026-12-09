@@ -90,7 +90,7 @@ below for the specifics of each step.
    matrix](#agent-mode-method-matrix) for what each mode calls.
 
 6. **Opt into capability flags as needed.** `supports_decreasing_usage`,
-   `supports_async_orders`, `supports_user_homedirs`,
+   `supports_async_orders`, `supports_release_changes`, `supports_user_homedirs`,
    `supports_periodic_settings`, `handled_resource_states`, etc. — see
    [Capability flags and class attributes](#capability-flags-and-class-attributes).
    Leave them at their defaults unless your backend actually needs the
@@ -668,6 +668,44 @@ on a remote system and report progress via `pending_order_id`. See the
 class MyAsyncBackend(BaseBackend):
     supports_async_orders = True
 ```
+
+### `supports_release_changes: bool = False`
+
+Set to `True` for a backend that can put a resource on a given release of its
+offering (a Kubernetes version, an appliance build) and move it to another.
+Waldur holds a resource's release as the reserved option `release_version`:
+
+- the resource's options hold it, as `waldur_resource.options["release_version"]`:
+  the ordered release from the moment the create order is placed, and the
+  target of each release change once it is done. Read it from there in the
+  create and restore paths; a restore order's attributes are the ones the
+  resource was created with, so they may name a release it has since left;
+- a release change is an update order whose `new_options` hold only
+  `{"release_version": "<target>"}`. It reaches `update_resource_options`
+  (or `update_resource`, with `handles_update_orders`). Return `True` once
+  the resource runs the target release, and raise `BackendError` when the
+  move fails, so the order errs with your message and the resource keeps its
+  release.
+
+```python
+class MyReleasesBackend(BaseBackend):
+    supports_release_changes = True
+
+    def update_resource_options(self, waldur_resource, new_options):
+        if "release_version" in new_options:
+            self.client.upgrade(waldur_resource.backend_id, new_options["release_version"])
+            return True
+        return False
+```
+
+Set the flag on the class: the agent reads it without building the backend.
+The flag alone changes nothing: the provider also sets
+`release_changes_enabled: true` on the offering. Only then does the agent
+report the `release_changes` capability to Waldur, which lets the offering
+publish releases. A release order that reaches an agent without both, or a
+release change the backend does not act on (`update_resource_options`
+returns `False`), errs instead of completing, because Waldur would otherwise
+record a release the resource does not run.
 
 ### Resource API keys
 

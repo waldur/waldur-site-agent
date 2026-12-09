@@ -148,6 +148,10 @@ For operators deploying the agent:
 - [Configuration Validation](docs/configuration-validation.md) - what is checked on load, which errors
   stop the agent, and how to read them
 - [Deployment Guide](docs/deployment.md)
+- [Running in Docker](docs/docker.md) - the container image, one container per mode, TLS and health checks
+- [Selling Ceph S3 storage](docs/ceph-s3-guide.md) - a walkthrough from cluster preparation to a consumer's first upload
+- [Event Mode: Broker Failures and Recovery](docs/event-mode-broker-failures.md) - what the agent does
+  when RabbitMQ or its queue fails, how long recovery takes, and what it logs
 - [Upgrading Guide](docs/upgrading.md)
 - [Username Management](docs/offering-users.md)
 - [SLURM Usage Reporting Setup](docs/slurm-usage-reporting-setup.md)
@@ -160,7 +164,7 @@ For contributors:
 ## Plugins
 
 <!-- BEGIN PLUGIN TABLE -->
-<!-- pyml disable-num-lines 24 line-length -->
+<!-- pyml disable-num-lines 25 line-length -->
 | Plugin | PyPI package | Description |
 | ------ | ------------ | ----------- |
 | [azure](plugins/azure/README.md) | [`waldur-site-agent-azure`](https://pypi.org/project/waldur-site-agent-azure/) | Azure virtual machines plugin |
@@ -169,6 +173,7 @@ For contributors:
 | [cscs-dwdi](plugins/cscs-dwdi/README.md) | [`waldur-site-agent-cscs-dwdi`](https://pypi.org/project/waldur-site-agent-cscs-dwdi/) | CSCS-DWDI reporting plugin |
 | [digitalocean](plugins/digitalocean/README.md) | [`waldur-site-agent-digitalocean`](https://pypi.org/project/waldur-site-agent-digitalocean/) | DigitalOcean plugin |
 | [envoy-ai-gateway](plugins/envoy-ai-gateway/README.md) | [`waldur-site-agent-envoy-ai-gateway`](https://pypi.org/project/waldur-site-agent-envoy-ai-gateway/) | Envoy AI Gateway (API keys + usage reporting) plugin |
+| [gitlab-pipeline](plugins/gitlab-pipeline/README.md) | [`waldur-site-agent-gitlab-pipeline`](https://pypi.org/project/waldur-site-agent-gitlab-pipeline/) | GitLab plugin (provisions resources by running pipelines or opening merge requests) |
 | [harbor](plugins/harbor/README.md) | [`waldur-site-agent-harbor`](https://pypi.org/project/waldur-site-agent-harbor/) | Harbor container registry plugin |
 | [k8s-ut-namespace](plugins/k8s-ut-namespace/README.md) | [`waldur-site-agent-k8s-ut-namespace`](https://pypi.org/project/waldur-site-agent-k8s-ut-namespace/) | Kubernetes ManagedNamespace plugin (backends `k8s-namespace`, `k8s-ut-namespace`) |
 | [keycloak-client](plugins/keycloak-client/README.md) | [`waldur-site-agent-keycloak-client`](https://pypi.org/project/waldur-site-agent-keycloak-client/) | Shared Keycloak client for Waldur Site Agent plugins |

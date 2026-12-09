@@ -179,7 +179,7 @@ Generated from the code by `scripts/generate_reference_docs.py`; each key has it
 section below.
 
 <!-- BEGIN GENERATED: offering-settings -->
-<!-- pyml disable-num-lines 29 line-length -->
+<!-- pyml disable-num-lines 30 line-length -->
 | Key | Type | Required | Default | Description |
 |---|---|---|---|---|
 | [`name`](#name) | `str` | yes | — | Human-readable name for the offering |
@@ -206,6 +206,7 @@ section below.
 | [`resource_import_enabled`](#resource_import_enabled) | `bool` | no | `false` | Enable resource import |
 | [`username_reconciliation_enabled`](#username_reconciliation_enabled) | `bool` | no | `false` | Enable periodic username reconciliation from target backend |
 | [`preserve_unmanaged_backend_users`](#preserve_unmanaged_backend_users) | `bool` | no | `false` | If False (default), membership sync removes any backend user who is not on the Waldur resource team. If True, users Waldur has ever known as offering users of this offering (any state, including DELETED and restricted) are removed once they leave the team; accounts Waldur has never seen are kept. Applies to local-username backends; ignored for identity-bridge / federation. |
+| [`release_changes_enabled`](#release_changes_enabled) | `bool` | no | `false` | Carry out release changes of the offering's resources. Takes effect only with an order-processing backend that supports them; the agent then reports the release_changes capability to Waldur, which lets the offering publish releases. |
 | [`verify_ssl`](#verify_ssl) | `bool` | no | `true` | Verify SSL certificates |
 | [`omit_anomalous_usage_components`](#omit_anomalous_usage_components) | `bool` | no | `false` | If False (default), a decreasing component blocks the whole set_usage payload. If True, only the decreasing components are omitted and the rest are still reported. Use True for backends whose meters are independent (e.g. Waldur-to-Waldur). |
 | [`policy_settings`](#policy_settings) | `dict[str, Any]` | no | — | Periodic usage policy of the offering as Waldur describes it; informational, the agent does not apply it |
@@ -350,9 +351,19 @@ Limits no PAT scope can lift:
   validates the JWT through token introspection (`OIDC_INTROSPECTION_URL`, `OIDC_CLIENT_ID`,
   `OIDC_CLIENT_SECRET` and `OIDC_USER_FIELD` in Waldur's settings); the user it resolves to needs
   the same role as a token user. `global_proxy` and `verify_ssl` also apply to the token request.
-- **Limitation**: OIDC-only offerings cannot use STOMP event processing. RabbitMQ authenticates the
-  STOMP session with the static API token, so `stomp_enabled: true` without `waldur_api_token`
-  fails configuration validation. Use polling mode, or keep a static token for event processing.
+- **Limitation**: OIDC-only offerings cannot use STOMP event processing, so `stomp_enabled: true`
+  without `waldur_api_token` fails configuration validation. Use polling mode, or set a Personal
+  Access Token as `waldur_api_token` for event processing (it takes precedence over the OIDC
+  settings).
+
+  The reason is how the broker password is set. When the agent registers its event queue, Waldur
+  creates a RabbitMQ user for it and sets that user's password to a credential the agent is
+  assumed to hold already: the PAT it called with, or otherwise the account's legacy API token.
+  The registration response does not return the password. The agent then logs in to STOMP with
+  its `waldur_api_token`. An agent that authenticated with an OIDC JWT has no PAT, so the broker
+  password becomes a legacy token it never sees, and the login is refused. The JWT itself cannot
+  serve as the password: RabbitMQ stores a fixed password, set only at registration, while the JWT
+  expires within minutes and the STOMP connection lives for hours and reconnects on its own.
 
 ```yaml
 offerings:
@@ -567,7 +578,7 @@ username_management_backend: "base"  # Backend for username management (default 
 **Processing backends** (entry point group `waldur_site_agent.backends`; names as installed by the
 plugins in this repository):
 
-<!-- pyml disable-num-lines 21 line-length -->
+<!-- pyml disable-num-lines 22 line-length -->
 | Name | Plugin package | Purpose |
 | ---- | -------------- | ------- |
 | `slurm` | `waldur-site-agent-slurm` | SLURM accounts, limits, usage |
@@ -583,6 +594,7 @@ plugins in this repository):
 | `azure` | `waldur-site-agent-azure` | Azure virtual machines |
 | `digitalocean` | `waldur-site-agent-digitalocean` | DigitalOcean droplets |
 | `harbor` | `waldur-site-agent-harbor` | Harbor registry projects |
+| `gitlab-pipeline`, `gitlab-merge-request` | `waldur-site-agent-gitlab-pipeline` | Any resource a GitLab CI/CD pipeline provisions, or a merge request to a GitOps repository |
 | `nextcloud` | `waldur-site-agent-nextcloud` | Nextcloud |
 | `ceph_s3`, `croit_usage`, `rgw_usage` | `waldur-site-agent-ceph-s3` | Ceph S3 users and buckets; usage reporting from croit or from RGW itself |
 | `litellm`, `litellm-usage` | `waldur-site-agent-litellm` | LiteLLM virtual keys; usage reporting |
@@ -610,7 +622,8 @@ for <offering>` for it, and `report` stops the whole process with the same error
 - **Type**: Boolean
 - **Default**: `false`
 - **Description**: Enable STOMP-based event processing
-- **Requires**: `waldur_api_token` (OIDC-only offerings cannot authenticate the STOMP session)
+- **Requires**: `waldur_api_token`, preferably a Personal Access Token. OIDC-only offerings cannot
+  authenticate the STOMP session; see [OIDC client credentials](#oidc-client-credentials-oidc_token_url-oidc_client_id-oidc_client_secret)
 
 #### `stomp_membership_sync_enabled`
 
@@ -666,6 +679,19 @@ for <offering>` for it, and `report` stops the whole process with the same error
 - **Type**: Boolean
 - **Default**: `false`
 - **Description**: Whether to expose importable resources to Waldur
+
+#### `release_changes_enabled`
+
+- **Type**: Boolean
+- **Default**: `false`
+- **Description**: Carry out the offering's releases: create a resource on the release its
+  order names and move a resource to another release when Waldur orders a release change.
+  Takes effect only with an order-processing backend that supports release changes
+  (`supports_release_changes`). With both, every processor of the offering reports the
+  `release_changes` capability when it registers, and Waldur lets the offering publish
+  releases; turning the setting off withdraws the capability at the next start. A release
+  order that reaches an agent without both errs instead of completing, and the resource
+  keeps its release.
 
 #### `preserve_unmanaged_backend_users`
 
