@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.8 - 2026-12-09
+
+### Highlights
+
+This release adds a generic GitLab pipeline plugin. Operators can now provision Waldur resources by running GitLab pipelines, or by opening merge requests against a GitOps repository. The agent can now carry out offering releases and report that capability back to Waldur. Event mode is more reliable because the agent now resubscribes when the broker cancels its STOMP subscription. New guides cover running the agent in Docker and selling Ceph S3 storage.
+
+### What's New
+
+- **GitLab pipeline**: New generic plugin that provisions resources by running GitLab pipelines (#134).
+- **GitLab pipeline**: Provision resources through merge requests to a GitOps repository (#137).
+- **Core**: Carry out offering releases and report the `release_changes` capability to Waldur (#136).
+- **Core / LiteLLM**: Store the initial passwords of chat accounts in Waldur (waldur/waldur-mastermind#1212).
+- **Nextcloud**: Support individual user quotas.
+
+### Improvements
+
+- **Nextcloud**: Pre-provision user accounts before adding them to a group, and add an illustrated setup guide covering Keycloak, Nextcloud OIDC and the Waldur offering.
+- **Rancher KC CRD**: Make the plugin Waldur-only, with role bindings created without members (waldur/waldur-mastermind#1424).
+- **SLURM**: Expect no TRES limit in diagnostics when `limit_type` is `none` (waldur/waldur-mastermind#1370).
+- **Docs**: Add guides for running the agent in Docker and for selling Ceph S3 storage, with config examples that pass the docs config check (#135).
+- **Docs**: Explain why offerings that use only OIDC cannot authenticate the STOMP session.
+
+### Bug Fixes
+
+- **Core**: Resubscribe when the broker cancels the STOMP subscription, and document how event mode handles broker failures.
+- **LDAP client**: Start TLS before binding, which covers the LDAP, LDAP roles and SLURM plugins (#130).
+
+### Statistics
+
+> 14 commits, 120 files changed (+13453/-4773 lines)
+
+---
+
 ## 1.0.8-rc.19 - 2026-11-30
 
 - **Core**: Load an offering's configuration from Waldur, including every offering of a cluster from one `configuration_source: waldur` block. Docs now cover the `site_agent` token template and the `OFFERING.MANAGE_AGENT` permission. ([#80], [#129], [waldur/waldur-mastermind#1276])

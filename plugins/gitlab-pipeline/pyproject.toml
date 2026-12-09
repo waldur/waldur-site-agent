@@ -1,12 +1,12 @@
 [project]
 name = "waldur-site-agent-gitlab-pipeline"
-version = "1.0.8rc19"
+version = "1.0.8"
 description = "GitLab plugin (provisions resources by running pipelines or opening merge requests)"
 readme = "README.md"
 authors = [{ name = "OpenNode Team", email = "info@opennodecloud.com" }]
 requires-python = ">=3.10, <4"
 dependencies = [
-    "waldur-site-agent>=1.0.8rc19",
+    "waldur-site-agent>=1.0.8",
     "httpx>=0.28.1,<0.29",
     "jinja2>=3.0.0,<4.0",
 ]
