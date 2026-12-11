@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-from waldur_site_agent_litellm.backend import LiteLLMBackend
+from waldur_site_agent_litellm.backend import META_RESOURCE_PAUSED, LiteLLMBackend
 from waldur_site_agent_litellm.client import (
     LiteLLMBackendError,
     LiteLLMEnterpriseFeatureError,
@@ -55,8 +55,24 @@ def _make_resource(
     )
 
 
-def _key(alias: str, token: str, *, blocked: bool = False) -> dict:
-    return {"key_alias": alias, "token": token, "blocked": blocked}
+def _key(alias: str, token: str, *, blocked: bool = False, **fields: object) -> dict:
+    return {"key_alias": alias, "token": token, "blocked": blocked, **fields}
+
+
+def _serve(backend: LiteLLMBackend, *keys: dict) -> None:
+    """List ``keys`` and answer ``/key/info`` with the same records."""
+    by_token = {key["token"]: key for key in keys}
+    backend.litellm_client.list_keys.return_value = list(keys)
+    backend.litellm_client.get_key.side_effect = by_token.get
+
+
+def _block_writes(backend: LiteLLMBackend) -> list:
+    """``(token, blocked, resource-paused stamp)`` of every ``/key/update`` writing ``blocked``."""
+    return [
+        (call.args[0], call.args[1]["blocked"], call.args[1]["metadata"].get(META_RESOURCE_PAUSED))
+        for call in backend.litellm_client.update_key.call_args_list
+        if "blocked" in call.args[1]
+    ]
 
 
 # --- configuration ------------------------------------------------------------
@@ -251,7 +267,11 @@ def test_generate_applies_the_model_allowlist_and_backstops() -> None:
         budget_limits=[],
         tpm_limit=100,
         rpm_limit=10,
-        metadata={"waldur_resource_limits": {}},
+        metadata={
+            "waldur_resource_limits": {},
+            "waldur_key_models": ["*"],
+            "waldur_resource_paused": False,
+        },
     )
 
 
@@ -526,7 +546,14 @@ def test_rotate_recreates_a_slot_the_proxy_lost() -> None:
     backend.litellm_client.generate_key.return_value = {"key": "sk-new"}
 
     assert (
-        backend.rotate_resource_key(f"{RID}-1", RID, limits={}, allowed_models=["*"]) == "sk-new"
+        backend.rotate_resource_key(
+            f"{RID}-1",
+            RID,
+            known_client_ids=[f"{RID}-1", f"{RID}-2"],
+            limits={},
+            allowed_models=["*"],
+        )
+        == "sk-new"
     )
 
     backend.litellm_client.regenerate_key.assert_not_called()
@@ -581,25 +608,20 @@ def test_prune_is_a_no_op_when_everything_is_known() -> None:
 
 def test_pause_blocks_every_key() -> None:
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [
-        _key(f"{RID}-1", "h1"),
-        _key(f"{RID}-2", "h2"),
-    ]
-    backend.litellm_client.block.return_value = True
+    _serve(backend, _key(f"{RID}-1", "h1"), _key(f"{RID}-2", "h2"))
 
     assert backend.pause_resource(RID) is True
-    assert [call.args[0] for call in backend.litellm_client.block.call_args_list] == ["h1", "h2"]
+    # Each block is stamped as the resource's, in the same write, so the restore knows
+    # it is its own to lift.
+    assert _block_writes(backend) == [("h1", True, True), ("h2", True, True)]
 
 
 def test_pause_keeps_going_after_one_key_fails_and_logs_an_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [
-        _key(f"{RID}-1", "h1"),
-        _key(f"{RID}-2", "h2"),
-    ]
-    backend.litellm_client.block.side_effect = [LiteLLMBackendError("nope"), True]
+    _serve(backend, _key(f"{RID}-1", "h1"), _key(f"{RID}-2", "h2"))
+    backend.litellm_client.update_key.side_effect = [LiteLLMBackendError("nope"), None]
 
     with caplog.at_level("ERROR"):
         # The processor logs "Pausing is successfully completed" on True and nothing
@@ -610,13 +632,13 @@ def test_pause_keeps_going_after_one_key_fails_and_logs_an_error(
     # warning would not surface in the operator's alerting.
     assert any(record.levelname == "ERROR" for record in caplog.records)
     # The second key is still attempted: one failure must not strand the rest.
-    assert backend.litellm_client.block.call_count == 2
+    assert backend.litellm_client.update_key.call_count == 2
 
 
 def test_pause_counts_a_key_the_proxy_lost_as_paused() -> None:
     backend = _make_backend()
     backend.litellm_client.list_keys.return_value = [_key(f"{RID}-1", "h1")]
-    backend.litellm_client.block.return_value = False
+    backend.litellm_client.get_key.return_value = None
     # A key the proxy no longer holds cannot serve traffic, which is all a pause asks.
     assert backend.pause_resource(RID) is True
 
@@ -629,35 +651,73 @@ def test_pause_reports_false_when_the_resource_owns_no_keys() -> None:
 
 def test_restore_unblocks_every_key() -> None:
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [
-        _key(f"{RID}-1", "h1", blocked=True),
-        _key(f"{RID}-2", "h2", blocked=True),
-    ]
-    backend.litellm_client.unblock.return_value = True
+    paused = {"metadata": {META_RESOURCE_PAUSED: True}}
+    _serve(
+        backend,
+        _key(f"{RID}-1", "h1", blocked=True, **paused),
+        _key(f"{RID}-2", "h2", blocked=True, **paused),
+    )
     assert backend.restore_resource(RID) is True
-    assert backend.litellm_client.unblock.call_count == 2
+    assert _block_writes(backend) == [("h1", False, False), ("h2", False, False)]
 
 
 def test_restore_reports_false_when_one_key_cannot_come_back() -> None:
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [
-        _key(f"{RID}-1", "h1", blocked=True),
-        _key(f"{RID}-2", "h2", blocked=True),
-    ]
-    backend.litellm_client.unblock.side_effect = [True, False]
+    paused = {"metadata": {META_RESOURCE_PAUSED: True}}
+    first = _key(f"{RID}-1", "h1", blocked=True, **paused)
+    second = _key(f"{RID}-2", "h2", blocked=True, **paused)
+    backend.litellm_client.list_keys.return_value = [first, second]
+    # The second is gone by the time it is read again.
+    backend.litellm_client.get_key.side_effect = {"h1": first}.get
 
     # Asymmetric with pause on purpose: a lost key satisfies "nothing is serving" but
     # not "everything is serving again".
     assert backend.restore_resource(RID) is False
-    assert backend.litellm_client.unblock.call_count == 2
+    assert _block_writes(backend) == [("h1", False, False)]
+
+
+def test_restore_leaves_a_key_blocked_by_hand_beside_serving_siblings() -> None:
+    backend = _make_backend()
+    # The plugin wrote both serving; an operator then blocked the leaked one.
+    serving = {"metadata": {META_RESOURCE_PAUSED: False}}
+    _serve(
+        backend,
+        _key(f"{RID}-1", "h1", blocked=True, **serving),
+        _key(f"{RID}-2", "h2", **serving),
+    )
+
+    assert backend.restore_resource(RID) is True
+    assert _block_writes(backend) == []
+    backend.litellm_client.unblock.assert_not_called()
+
+
+def test_restore_leaves_a_hand_blocked_key_written_before_the_stamp_existed() -> None:
+    backend = _make_backend()
+    # Neither key carries the stamp; one serves, so the other was not a resource pause.
+    _serve(backend, _key(f"{RID}-1", "h1", blocked=True), _key(f"{RID}-2", "h2"))
+
+    assert backend.restore_resource(RID) is True
+    assert _block_writes(backend) == []
+
+
+def test_restore_lifts_a_pause_from_before_the_stamp_existed() -> None:
+    backend = _make_backend()
+    # Paused by an older agent: every key blocked, none stamped.
+    _serve(
+        backend,
+        _key(f"{RID}-1", "h1", blocked=True),
+        _key(f"{RID}-2", "h2", blocked=True),
+    )
+
+    assert backend.restore_resource(RID) is True
+    assert _block_writes(backend) == [("h1", False, False), ("h2", False, False)]
 
 
 def test_downscale_is_a_pause() -> None:
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [_key(f"{RID}-1", "h1")]
-    backend.litellm_client.block.return_value = True
+    _serve(backend, _key(f"{RID}-1", "h1"))
     assert backend.downscale_resource(RID) is True
-    backend.litellm_client.block.assert_called_once_with("h1")
+    assert _block_writes(backend) == [("h1", True, True)]
 
 
 def test_metadata_reports_active_while_any_key_serves() -> None:
@@ -782,7 +842,7 @@ def test_a_replacement_for_a_vanished_key_is_capped_from_its_siblings() -> None:
     ]
     backend.litellm_client.generate_key.return_value = {"key": "sk-new", "token": "hash9"}
 
-    backend.rotate_resource_key(f"{RID}-1", RID)
+    backend.rotate_resource_key(f"{RID}-1", RID, known_client_ids=[f"{RID}-1", f"{RID}-2"])
 
     # The slot itself is gone, so its own budget is unrecoverable -- but the siblings
     # of one resource all carry the same backstop, and an uncapped key is worse than

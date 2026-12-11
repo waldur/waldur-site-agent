@@ -550,6 +550,10 @@ def load_configuration(
             elasticapm.Client(
                 service_name="waldur-site-agent",
                 server_url=configuration.elastic_apm_server_url,
+                # The same reason as Sentry's include_local_variables=False above:
+                # APM collects every frame's locals on an error by default, and the
+                # frames that rotate or mint a key hold its plaintext.
+                collect_local_variables="off",
             )
             elasticapm.instrument()
 
@@ -2166,9 +2170,9 @@ def rotate_resource_api_key(
         else None
     )
     try:
-        result = backend.rotate_resource_key(
-            client_id, resource_backend_id, known_client_ids=known, **(key_settings or {})
-        )
+        # The new secret is not bound to a name in this frame, which the sweep's log
+        # line reports on if both reports below fail. The frames below it still hold
+        # it; turning off APM's local-variable capture is what keeps it out.
         # The report is inside the try on purpose. Outside it, a failed set_key left
         # the row Updating with modified unadvanced, which is exactly what the
         # reconciliation sweep selects — so every tick re-minted a live key and threw
@@ -2177,7 +2181,14 @@ def rotate_resource_api_key(
         marketplace_resource_api_keys_set_key.sync(
             uuid=api_key_uuid,
             client=waldur_rest_client,
-            body=_set_key_body(result),
+            body=_set_key_body(
+                backend.rotate_resource_key(
+                    client_id,
+                    resource_backend_id,
+                    known_client_ids=known,
+                    **(key_settings or {}),
+                )
+            ),
         )
     except Exception as exc:
         logger.error("Failed to rotate API key %s: %s", client_id, exc)

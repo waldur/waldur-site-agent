@@ -230,10 +230,23 @@ class LiteLLMUsageClient:
         }
 
     def _walk_results(self, start_date: str, end_date: str) -> list:
-        """Return every daily ``results`` entry in the range, one page at a time."""
+        """Return every daily ``results`` entry in the range, one page at a time.
+
+        Raises when the walk reaches ``MAX_PAGES`` with pages still to come, rather
+        than returning what it has: a month's usage is reported whole and may go down,
+        so a truncated month would overwrite a complete one in Waldur. Each distinct
+        ``user_id`` a request header names adds rows, so a key holder can push the
+        count towards the cap.
+        """
         results: list = []
         page = 1
-        while page <= MAX_PAGES:
+        while True:
+            if page > MAX_PAGES:
+                msg = (
+                    f"LiteLLM /user/daily/activity had more than {MAX_PAGES} pages for "
+                    f"{start_date}..{end_date}; not reporting a partial period"
+                )
+                raise LiteLLMUsageBackendError(msg)
             payload = self._fetch_page(start_date, end_date, page)
             batch = payload.get("results") or []
             results.extend(item for item in batch if isinstance(item, dict))

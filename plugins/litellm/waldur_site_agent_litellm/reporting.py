@@ -18,6 +18,7 @@ from typing import ClassVar
 from waldur_api_client.models.resource import Resource as WaldurResource
 
 from waldur_site_agent.backend import UNASSIGNED_USAGE_SUFFIX, backends, structures
+from waldur_site_agent.backend import utils as backend_utils
 from waldur_site_agent.backend.exceptions import BackendError
 from waldur_site_agent.common import WALDUR_SITE_AGENT_REPORT_PERIOD_MINUTES
 from waldur_site_agent.common.structures import normalize_backend_components
@@ -687,8 +688,17 @@ class LiteLLMUsageReportingBackend(backends.BaseBackend):
         return f"{year:04d}-{month:02d}-01", f"{year:04d}-{month:02d}-{last_day:02d}"
 
     def _get_usage_report(self, resource_backend_ids: list) -> dict:
-        """Usage for the current month."""
-        today = datetime.datetime.now(tz=datetime.timezone.utc)
+        """Usage for the current month, in the timezone the processor bills in.
+
+        The processor files this report under the month it reads in the configured
+        ``timezone`` (``self.timezone``, which it sets on the backend), so the month
+        has to be read the same way: with the UTC month, an offering in UTC+2 would
+        file the first two hours' report of the 1st under the previous month. The
+        per-key reports stay on the UTC month, which is the one the core files them
+        under (``resource_api_keys._current_period``). The rows are the proxy's UTC days
+        either way.
+        """
+        today = backend_utils.get_current_time_in_timezone(self.timezone)
         start, end = self._month_range(today.year, today.month)
         return self._collect_usage(resource_backend_ids, start, end)
 

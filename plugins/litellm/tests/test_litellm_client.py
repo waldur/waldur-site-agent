@@ -11,6 +11,7 @@ from waldur_site_agent_litellm.client import (
     LiteLLMBackendError,
     LiteLLMClient,
     LiteLLMEnterpriseFeatureError,
+    public_path,
 )
 
 SETTINGS = {"api_url": "http://litellm:4000/", "api_token": "sk-master"}
@@ -370,3 +371,45 @@ def test_invalid_json_is_wrapped(mock_client_cls: mock.Mock) -> None:
     instance.request.return_value = response
     with pytest.raises(LiteLLMBackendError):
         _client().update_key("hash", {})
+
+
+# --- error messages -----------------------------------------------------------
+
+
+@mock.patch("waldur_site_agent_litellm.client.httpx.Client")
+def test_a_failed_call_keeps_the_proxys_answer_out_of_the_error(
+    mock_client_cls: mock.Mock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The error reaches the key's error_message in Waldur, which the consumer reads; a
+    # LiteLLM error can echo the credential presented and its hash.
+    body = '{"error": "Authentication Error, invalid key sk-...abcd hash=8f3e9c"}'
+    mock_client_cls.return_value.request.return_value = _response(500, text=body)
+
+    with caplog.at_level("WARNING"), pytest.raises(LiteLLMBackendError) as raised:
+        _client().regenerate_key("8f3e9c1d2b")
+
+    message = str(raised.value)
+    assert message == "LiteLLM /key/{id}/regenerate failed with HTTP 500"
+    assert "8f3e9c" not in message
+    # The operator still has the answer, in the agent's log.
+    assert body in caplog.text
+
+
+@mock.patch("waldur_site_agent_litellm.client.httpx.Client")
+def test_a_transport_error_names_only_its_kind(mock_client_cls: mock.Mock) -> None:
+    mock_client_cls.return_value.request.side_effect = httpx.ConnectError(
+        "connect failed for http://litellm:4000/key/8f3e9c1d2b/regenerate"
+    )
+
+    with pytest.raises(LiteLLMBackendError) as raised:
+        _client().regenerate_key("8f3e9c1d2b")
+
+    assert str(raised.value) == "LiteLLM /key/{id}/regenerate request error (ConnectError)"
+
+
+def test_a_key_hash_is_masked_but_a_fixed_path_is_not() -> None:
+    assert public_path("/key/8f3e9c/regenerate") == "/key/{id}/regenerate"
+    assert public_path("/key/generate") == "/key/generate"
+    assert public_path("/api/v1/users/u-1/update") == "/api/v1/users/{id}/update"
+    assert public_path("/api/v1/groups/id/g-1/users/add") == "/api/v1/groups/id/{id}/users/add"
+    assert public_path("/api/v1/users/") == "/api/v1/users/"

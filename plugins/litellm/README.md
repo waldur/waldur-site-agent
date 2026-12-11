@@ -24,7 +24,7 @@ warehouse to deploy.
 | Terminate resource | Deletes every key of the resource (`soft_delete` does not apply) |
 | Update limits | `POST /key/update` with the backstop fields on every key |
 | Add / remove members | LiteLLM users (and Open WebUI accounts when configured) |
-| Pause / downscale / restore | Blocks / unblocks every key; a key paused on its own stays blocked |
+| Pause / downscale / restore | Blocks / unblocks every key; one paused on its own or blocked by hand stays blocked |
 | Per-key commands | Create, pause, resume, update and delete one key; see [Per-key API keys](#per-key-api-keys) |
 | Usage reporting | `litellm`: **No-op**. `litellm-usage`: tokens and spend, per resource, key and day |
 
@@ -32,8 +32,8 @@ warehouse to deploy.
 
 - **Virtual key lifecycle**: provision, rotate, pause, restore, and terminate LiteLLM keys
   directly from Waldur marketplace orders
-- **Native block/unblock pause**: suspend access with `POST /key/block`; a blocked key returns
-  401 at the proxy and unblocking restores it without new key material
+- **Native block/unblock pause**: suspend access with the key's `blocked` flag; a blocked key
+  returns 401 at the proxy and unblocking restores it without new key material
 - **Usage reporting**: report per-resource input/output tokens and USD spend from LiteLLM's own
   daily spend table — no sidecar collector — per day to a Waldur with
   [spending limits](#spending-limits-per-period)
@@ -261,6 +261,16 @@ A new key skips every slot Waldur still holds, deleted keys included: Waldur att
 by alias and refuses a reused one. Every command can run twice: the agent's sweep replays one
 whose acknowledgement was lost.
 
+A command arriving over STOMP only names the key. The agent looks it up among its own
+offering's keys of the named resource, and acts only when the key waits on that command;
+the client_id, backend id, limits and models come from Waldur, not the message. A key whose
+proxy slot is gone is minted back on rotation only when Waldur holds its client_id.
+
+A failed call to the proxy or to Open WebUI reaches the key's `error_message` in Waldur as the
+path and status code only (`LiteLLM /key/{id}/regenerate failed with HTTP 500`). The body,
+which can echo a credential, an internal path or another tenant's alias, goes to the agent's
+log.
+
 Rotation lifts a key's own pause instead of keeping it: Waldur rotates only a key it shows as
 serving and settles it OK, so a key still paused on its own at that point is the residue of a
 pause whose acknowledgement was lost.
@@ -319,6 +329,7 @@ them are kept in the key's `metadata`:
 | Metadata | Meaning |
 |---|---|
 | `waldur_key_paused` | Paused on its own, not with its resource: a resource restore leaves it blocked |
+| `waldur_resource_paused` | `true`: blocked by the agent for its resource's pause, the only kind a restore lifts |
 | `waldur_key_limits` | The key's own limits, by Waldur component name; spending limits per period as `spend/<period>` |
 | `waldur_resource_limits` | The resource's limits as last reconciled, for a key created before the next |
 | `waldur_key_models` | The key's model list as Waldur sent it: `["*"]`, names, or `[]` |
@@ -332,8 +343,21 @@ membership sync resolves every key's list again from `waldur_key_models`: a key 
 model gets the offering's current list, and a named list keeps only the models the offering
 still serves (`no-default-models` when none is left). A model dropped from the offering
 therefore stops answering on the API at the next pass, as it closes in chat. A key written
-before the record existed only loses the models the offering no longer serves; nothing is
-added to it.
+before the record existed with every model (an empty `models` on the proxy) is read as `["*"]`
+and gets the offering's list; one with a named list only loses the models the offering no
+longer serves, and nothing is added to it.
+
+**A key blocked by hand stays blocked.** A resource restore runs on every membership sync, and
+unblocks only the keys the agent blocked for the resource's pause (`waldur_resource_paused:
+true`). An operator who blocks a leaked key directly on the proxy keeps it blocked. A key
+written before the record existed has neither value: it is unblocked only when every key of
+the resource not paused on its own is blocked and none is recorded `false`, which is how a
+pause by an older agent left them. The next pause or restore records the verdict: an older
+agent's paused keys `true` (the restore before lifting any of them), a key blocked beside
+serving siblings `false`, which then stays blocked, and each serving key `false`. Otherwise a
+resource pause leaves a key that is already blocked as it is. A block made while the resource
+is paused cannot be told from the pause, and the restore lifts it. A rotation, an update or a resume
+from Waldur writes the key serving again.
 
 A key paused on its own is no evidence that its resource is paused, so a resource's pause is
 read from its other keys: every key not paused on its own is blocked. That
@@ -1315,11 +1339,11 @@ no alias by its hash (the `token` in `/key/list`).
 | `ping()` | `GET /health/readiness` (requires `db: connected`) |
 | `create_resource_with_id()` | register only — no key minted here; surfaces endpoint `{api_url}/v1` |
 | `generate_resource_keys()` | `POST /key/generate` per missing slot, yielding one at a time |
-| `list_resource_client_ids()` | `GET /key/list`, narrowed by substring then filtered to `^<backend_id>-\d+$` |
-| `rotate_resource_key()` | `POST /key/{token}/regenerate`, falling back to delete + generate |
+| `list_resource_client_ids()` | `GET /key/list`, by substring, then the whole alias matching `<backend_id>-[0-9]+` |
+| `rotate_resource_key()` | `POST /key/{token}/regenerate` (blocks the key if it fails), else delete + generate |
 | `prune_unknown_resource_keys()` | `POST /key/delete` for slots Waldur does not hold |
-| `pause_resource()` | `POST /key/block` for every key, plus Open WebUI role → `pending` per member |
-| `restore_resource()` | `POST /key/unblock` for every key, plus Open WebUI role → `user` per demoted member |
+| `pause_resource()` | `POST /key/update`: `blocked` + `waldur_resource_paused` per serving key; chat → `pending` |
+| `restore_resource()` | `POST /key/update` unblocking keys the pause blocked; stamps unstamped keys; chat → `user` |
 | `downscale_resource()` | same as pause (a key has no partial-capacity state) |
 | `delete_resource()` | releases every member as below, then `POST /key/delete` for every key |
 | `set_resource_limits()` | `POST /key/update` — full target state of the four backstop fields |
@@ -1666,7 +1690,9 @@ enterprise-only, so on an open-source proxy it returns 400 and reports nothing. 
 - `results[].breakdown.api_keys.<hash>` carries `metadata.key_alias` alongside
   `metrics.prompt_tokens`, `metrics.completion_tokens` and `metrics.spend` — so no separate
   hash → alias map is needed
-- paginated via `metadata.page` / `total_pages` / `has_more`
+- paginated via `metadata.page` / `total_pages` / `has_more`. A walk that reaches 1,000 pages
+  with more to come fails the reporting pass rather than reporting part of the month: usage
+  may go down, so a truncated month would overwrite a complete one in Waldur
 
 Only `breakdown.api_keys` is read. The same numbers reappear under `breakdown.models` and
 `breakdown.model_groups` split by model and by model group; walking more than one breakdown would
