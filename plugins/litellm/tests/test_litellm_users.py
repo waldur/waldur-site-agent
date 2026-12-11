@@ -931,8 +931,9 @@ def test_pausing_also_closes_the_chat_surface():
     # key, which this plugin neither owns nor may block.
     backend = _make_backend()
     backend.litellm_client.list_users.return_value = [_managed_user()]
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
-    backend.litellm_client.block.return_value = True
+    key = {"key_alias": f"{RID}-1", "token": "h1"}
+    backend.litellm_client.list_keys.return_value = [key]
+    backend.litellm_client.get_key.return_value = key
     backend.openwebui_client.find_user.return_value = {"id": "owui-1", "role": ROLE_ACTIVE}
 
     assert backend.pause_resource(RID) is True
@@ -940,7 +941,9 @@ def test_pausing_also_closes_the_chat_surface():
     backend.openwebui_client.set_role.assert_called_once_with(
         {"id": "owui-1", "role": ROLE_ACTIVE}, ROLE_DISABLED
     )
-    backend.litellm_client.block.assert_called_once_with("h1")
+    backend.litellm_client.update_key.assert_called_once_with(
+        "h1", {"blocked": True, "metadata": {"waldur_resource_paused": True}}
+    )
 
 
 def test_a_pause_that_could_not_close_the_chat_surface_is_not_reported_as_paused():
@@ -1061,13 +1064,16 @@ def test_a_failed_user_listing_still_deletes_every_key_on_terminate():
 
 def test_a_failed_user_listing_still_blocks_every_key_on_pause():
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    key = {"key_alias": f"{RID}-1", "token": "h1"}
+    backend.litellm_client.list_keys.return_value = [key]
+    backend.litellm_client.get_key.return_value = key
     backend.litellm_client.list_users.side_effect = BackendError("user list is down")
-    backend.litellm_client.block.return_value = True
 
     # False, because chat access could not be revoked -- but the key is blocked.
     assert backend.pause_resource(RID) is False
-    backend.litellm_client.block.assert_called_once_with("h1")
+    backend.litellm_client.update_key.assert_called_once_with(
+        "h1", {"blocked": True, "metadata": {"waldur_resource_paused": True}}
+    )
 
 
 def test_an_admin_chat_account_is_never_demoted():

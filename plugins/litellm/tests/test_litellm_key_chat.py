@@ -919,7 +919,11 @@ def test_a_key_the_proxy_lost_is_minted_back_net_of_its_holders_chat() -> None:
     backend.usage_client.get_user_usage_rows.return_value = [_chat(ADA, 3.0)]
 
     backend.rotate_resource_key(
-        f"{RID}-1", RID, limits={"token_cost": 10}, allowed_models=["gpt-4o"]
+        f"{RID}-1",
+        RID,
+        known_client_ids=[f"{RID}-1"],
+        limits={"token_cost": 10},
+        allowed_models=["gpt-4o"],
     )
 
     minted = backend.litellm_client.generate_key.call_args.kwargs

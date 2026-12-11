@@ -196,3 +196,18 @@ def test_a_group_listing_of_the_wrong_shape_is_an_error() -> None:
 def test_a_created_group_without_an_id_is_an_error() -> None:
     with pytest.raises(OpenWebUIError):
         _client_with({"name": "waldur-model-gpt-4o"}).create_group("waldur-model-gpt-4o", "")
+
+
+def test_a_failed_call_keeps_open_webuis_answer_out_of_the_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _client()
+    client.session = mock.MagicMock()
+    body = '{"detail": "user owui-7 alice@other-tenant.example already exists"}'
+    client.session.request.return_value = _response(400, text=body)
+
+    with caplog.at_level("WARNING"), pytest.raises(OpenWebUIError) as raised:
+        client.add_user_to_group("g-1", "owui-7")
+
+    assert str(raised.value) == "Open WebUI /api/v1/groups/id/{id}/users/add failed with HTTP 400"
+    assert body in caplog.text

@@ -279,6 +279,7 @@ def test_a_key_the_proxy_lost_is_minted_back_with_its_windows() -> None:
     backend.rotate_resource_key(
         f"{RID}-1",
         RID,
+        known_client_ids=[f"{RID}-1"],
         limits={"token_cost": 50},
         spending_limits={"token_cost": {"week": 20, "month": 50}},
     )
@@ -386,6 +387,7 @@ def test_a_lost_only_key_is_minted_back_with_the_resources_windows() -> None:
     backend.rotate_resource_key(
         f"{RID}-1",
         RID,
+        known_client_ids=[f"{RID}-1"],
         limits={},
         allowed_models=None,
         resource_limits={"token_cost": 50},

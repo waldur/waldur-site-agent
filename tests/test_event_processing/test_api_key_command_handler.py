@@ -179,7 +179,26 @@ class TestPushHelpers(unittest.TestCase):
 class TestApiKeyHandlerDispatch(unittest.TestCase):
     def test_rotate_dispatch(self, mock_backend, mock_client, mock_prov, mock_rot):
         mock_backend.return_value = (_supporting_backend(), "1.0")
-        on_resource_api_key_command_stomp(_make_frame(action="rotate"), _make_offering(), "ua")
+        # The handler looks the key up in Waldur before acting on the message.
+        row = mock.Mock(
+            uuid="key-uuid-1",
+            resource_uuid="res-uuid-1",
+            resource_backend_id="cid",
+            client_id="cid-1",
+            pending_action=mock.Mock(value="rotate"),
+            limits=None,
+            allowed_models=None,
+            effective_models=UNSET,
+            spending_limits=UNSET,
+            additional_properties={},
+        )
+        with mock.patch(
+            "waldur_site_agent.common.resource_api_keys.marketplace_resource_api_keys_list"
+        ) as listing:
+            listing.sync_all.return_value = [row]
+            on_resource_api_key_command_stomp(
+                _make_frame(action="rotate"), _make_offering(), "ua"
+            )
         mock_rot.assert_called_once_with(
             mock_client.return_value,
             "key-uuid-1",

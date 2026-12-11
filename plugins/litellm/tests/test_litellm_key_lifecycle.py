@@ -14,10 +14,11 @@ from waldur_site_agent_litellm.backend import (
     META_KEY_MODELS,
     META_KEY_PAUSED,
     META_RESOURCE_LIMITS,
+    META_RESOURCE_PAUSED,
     NO_MODELS,
     LiteLLMBackend,
 )
-from waldur_site_agent_litellm.client import LiteLLMEnterpriseFeatureError
+from waldur_site_agent_litellm.client import LiteLLMBackendError, LiteLLMEnterpriseFeatureError
 
 from waldur_site_agent.backend import ALL_MODELS
 from waldur_site_agent.backend.exceptions import BackendError
@@ -309,16 +310,19 @@ def test_deleting_a_key_that_is_already_gone_succeeds() -> None:
 
 def test_restoring_the_resource_leaves_a_self_paused_key_blocked() -> None:
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [
-        _self_paused(f"{RID}-1", "h1"),
-        _key(f"{RID}-2", "h2", blocked=True),
-    ]
-    backend.litellm_client.unblock.return_value = True
+    keys = [_self_paused(f"{RID}-1", "h1"), _key(f"{RID}-2", "h2", blocked=True)]
+    backend.litellm_client.list_keys.return_value = keys
+    backend.litellm_client.get_key.side_effect = {key["token"]: key for key in keys}.get
 
     # Membership sync calls this every cycle for an unpaused resource.
     assert backend.restore_resource(RID) is True
 
-    backend.litellm_client.unblock.assert_called_once_with("h2")
+    # Recorded as the older pause first, then lifted.
+    assert [call.args for call in backend.litellm_client.update_key.call_args_list] == [
+        ("h2", {"metadata": {META_RESOURCE_PAUSED: True}}),
+        ("h2", {"blocked": False, "metadata": {META_RESOURCE_PAUSED: False}}),
+    ]
+    backend.litellm_client.unblock.assert_not_called()
 
 
 def test_resource_limits_are_stamped_without_losing_the_keys_own_pause() -> None:
@@ -352,7 +356,11 @@ def test_rotation_by_delete_and_mint_keeps_the_keys_models_and_metadata() -> Non
     # Minting with the offering's list instead would widen the key to every model.
     assert kwargs["models"] == ["gpt-4o-mini"]
     assert kwargs["tpm_limit"] == 100
-    assert kwargs["metadata"] == {META_KEY_LIMITS: {"tpm": 100}, META_KEY_PAUSED: False}
+    assert kwargs["metadata"] == {
+        META_KEY_LIMITS: {"tpm": 100},
+        META_KEY_PAUSED: False,
+        META_RESOURCE_PAUSED: False,
+    }
 
 
 def test_rotation_lifts_a_stale_own_pause_before_regenerating() -> None:
@@ -368,7 +376,7 @@ def test_rotation_lifts_a_stale_own_pause_before_regenerating() -> None:
 
     assert _update_for(backend, "h1") == {
         "blocked": False,
-        "metadata": {META_KEY_PAUSED: False},
+        "metadata": {META_KEY_PAUSED: False, META_RESOURCE_PAUSED: False},
     }
 
 
@@ -408,6 +416,7 @@ def test_rotation_in_place_applies_waldurs_settings() -> None:
         META_RESOURCE_LIMITS: {"token_cost": 50},
         META_KEY_MODELS: ["gpt-4o"],
         META_KEY_PAUSED: False,
+        META_RESOURCE_PAUSED: False,
     }
     backend.litellm_client.regenerate_key.assert_called_once_with("h1")
     backend.litellm_client.generate_key.assert_not_called()
@@ -448,6 +457,7 @@ def test_rotation_by_delete_and_mint_applies_waldurs_settings() -> None:
         META_RESOURCE_LIMITS: {"token_cost": 50},
         META_KEY_MODELS: ["gpt-4o"],
         META_KEY_PAUSED: False,
+        META_RESOURCE_PAUSED: False,
     }
 
 
@@ -791,7 +801,11 @@ def test_a_lost_key_is_minted_back_with_its_own_models_and_limits() -> None:
     ]
 
     backend.rotate_resource_key(
-        f"{RID}-1", RID, limits={"token_cost": 10, "input_tokens": 5}, allowed_models=["gpt-4o"]
+        f"{RID}-1",
+        RID,
+        known_client_ids=[f"{RID}-1"],
+        limits={"token_cost": 10, "input_tokens": 5},
+        allowed_models=["gpt-4o"],
     )
 
     kwargs = backend.litellm_client.generate_key.call_args.kwargs
@@ -804,6 +818,7 @@ def test_a_lost_key_is_minted_back_with_its_own_models_and_limits() -> None:
         META_KEY_LIMITS: {"token_cost": 10},
         META_RESOURCE_LIMITS: {"token_cost": 50},
         META_KEY_MODELS: ["gpt-4o"],
+        META_RESOURCE_PAUSED: False,
     }
 
 
@@ -811,7 +826,9 @@ def test_a_lost_key_with_every_model_gets_the_offerings_list() -> None:
     backend = _make_backend()
     backend.litellm_client.list_keys.return_value = []
 
-    backend.rotate_resource_key(f"{RID}-1", RID, limits={}, allowed_models=[ALL_MODELS])
+    backend.rotate_resource_key(
+        f"{RID}-1", RID, known_client_ids=[f"{RID}-1"], limits={}, allowed_models=[ALL_MODELS]
+    )
 
     assert backend.litellm_client.generate_key.call_args.kwargs["models"] == SETTINGS["models"]
 
@@ -820,7 +837,7 @@ def test_a_lost_key_whose_settings_are_unknown_is_minted_closed() -> None:
     backend = _make_backend()
     backend.litellm_client.list_keys.return_value = [_key(f"{RID}-2", "h2")]
 
-    assert backend.rotate_resource_key(f"{RID}-1", RID) == "sk-new"
+    assert backend.rotate_resource_key(f"{RID}-1", RID, known_client_ids=[f"{RID}-1"]) == "sk-new"
 
     kwargs = backend.litellm_client.generate_key.call_args.kwargs
     assert kwargs["models"] == [NO_MODELS]
@@ -838,6 +855,7 @@ def test_a_lost_only_key_is_minted_back_with_its_resources_limits_from_waldur() 
     backend.rotate_resource_key(
         f"{RID}-1",
         RID,
+        known_client_ids=[f"{RID}-1"],
         limits={"token_cost": 5},
         allowed_models=[ALL_MODELS],
         resource_limits={"token_cost": 2, "tpm": 100000, "input_tokens": 9},
@@ -857,7 +875,12 @@ def test_a_lost_key_takes_waldurs_resource_limits_over_a_stale_stamp() -> None:
     ]
 
     backend.rotate_resource_key(
-        f"{RID}-1", RID, limits={}, allowed_models=[ALL_MODELS], resource_limits={"token_cost": 50}
+        f"{RID}-1",
+        RID,
+        known_client_ids=[f"{RID}-1"],
+        limits={},
+        allowed_models=[ALL_MODELS],
+        resource_limits={"token_cost": 50},
     )
 
     assert backend.litellm_client.generate_key.call_args.kwargs["max_budget"] == 50
@@ -867,7 +890,9 @@ def test_a_lost_key_minted_closed_still_takes_waldurs_resource_limits() -> None:
     backend = _make_backend()
     backend.litellm_client.list_keys.return_value = []
 
-    backend.rotate_resource_key(f"{RID}-1", RID, resource_limits={"token_cost": 2})
+    backend.rotate_resource_key(
+        f"{RID}-1", RID, known_client_ids=[f"{RID}-1"], resource_limits={"token_cost": 2}
+    )
 
     kwargs = backend.litellm_client.generate_key.call_args.kwargs
     assert kwargs["models"] == [NO_MODELS]
@@ -1124,5 +1149,412 @@ def test_an_unrestricted_offering_narrows_no_key_without_the_stamp() -> None:
     ]
 
     backend.set_resource_limits(RID, {})
+
+    backend.litellm_client.update_key.assert_not_called()
+
+
+# --- what a rotation may mint (waldur/waldur-site-agent#100) --------------------
+
+
+def test_rotation_refuses_a_client_id_outside_the_resources_slots() -> None:
+    backend = _make_backend()
+    backend.litellm_client.list_keys.return_value = [_key(f"{RID}-1", "h1")]
+
+    for client_id in ("other-1", f"{RID}-1\n", f"{RID}-١", f"{RID}-extra-1"):
+        with pytest.raises(BackendError, match="not a key slot"):
+            backend.rotate_resource_key(client_id, RID, known_client_ids=[client_id])
+
+    backend.litellm_client.generate_key.assert_not_called()
+    backend.litellm_client.regenerate_key.assert_not_called()
+
+
+def test_a_lost_key_is_not_minted_back_unless_waldur_holds_it() -> None:
+    backend = _make_backend()
+    backend.litellm_client.list_keys.return_value = [_key(f"{RID}-1", "h1")]
+
+    for known in (None, [f"{RID}-1"]):
+        with pytest.raises(BackendError, match="not minting it back"):
+            backend.rotate_resource_key(f"{RID}-7", RID, known_client_ids=known)
+
+    backend.litellm_client.generate_key.assert_not_called()
+
+
+# --- failed in-place rotation ---------------------------------------------------
+
+
+def test_a_failed_in_place_rotation_blocks_the_old_secret() -> None:
+    backend = _make_backend()
+    keys = _rotatable()
+    backend.litellm_client.list_keys.return_value = keys
+    backend.litellm_client.get_key.side_effect = {key["token"]: key for key in keys}.get
+    backend.litellm_client.regenerate_key.side_effect = LiteLLMBackendError("HTTP 500")
+
+    with mock.patch.object(backend, "_follow_key_chat") as follow, pytest.raises(BackendError):
+        backend.rotate_resource_key(
+            f"{RID}-1", RID, limits={"token_cost": 10}, allowed_models=["gpt-4o"]
+        )
+
+    # The last write blocks the key, stamped not paused for its resource so a restore
+    # leaves it; the chat never followed a key whose secret did not change.
+    last = backend.litellm_client.update_key.call_args_list[-1]
+    assert last.args[0] == "h1"
+    assert last.args[1]["blocked"] is True
+    assert last.args[1]["metadata"][META_RESOURCE_PAUSED] is False
+    follow.assert_not_called()
+    backend.litellm_client.generate_key.assert_not_called()
+
+
+def test_the_chat_follows_a_key_only_after_its_secret_changed() -> None:
+    backend = _make_backend()
+    backend.litellm_client.list_keys.return_value = _rotatable()
+    order: list = []
+    backend.litellm_client.regenerate_key.side_effect = (
+        lambda token: order.append("regenerate") or "sk"
+    )
+
+    with mock.patch.object(
+        backend, "_follow_key_chat", side_effect=lambda *args: order.append("chat")
+    ):
+        backend.rotate_resource_key(
+            f"{RID}-1", RID, limits={"token_cost": 10}, allowed_models=["gpt-4o"]
+        )
+
+    assert order == ["regenerate", "chat"]
+
+
+# --- a pause landing during a mint ----------------------------------------------
+
+
+def test_a_key_minted_while_its_resource_was_paused_is_blocked() -> None:
+    backend = _make_backend()
+    sibling = _key(f"{RID}-1", "h1")
+    minted = _key(f"{RID}-2", "h2")
+    paused_sibling = _key(f"{RID}-1", "h1", blocked=True, metadata={META_RESOURCE_PAUSED: True})
+    # Read serving before the mint; the pause lands before the re-read.
+    backend.litellm_client.list_keys.side_effect = [[sibling], [paused_sibling, minted]]
+    backend.litellm_client.get_key.side_effect = {"h2": minted}.get
+
+    key = backend.mint_resource_key(RID, [f"{RID}-1"])
+
+    assert key["client_id"] == f"{RID}-2"
+    assert backend.litellm_client.generate_key.call_args.kwargs["blocked"] is False
+    assert _update_for(backend, "h2") == {
+        "blocked": True,
+        "metadata": {META_RESOURCE_PAUSED: True},
+    }
+
+
+def test_a_key_minted_on_a_serving_resource_is_left_serving() -> None:
+    backend = _make_backend()
+    sibling = _key(f"{RID}-1", "h1")
+    backend.litellm_client.list_keys.side_effect = [[sibling], [sibling, _key(f"{RID}-2", "h2")]]
+
+    backend.mint_resource_key(RID, [f"{RID}-1"])
+
+    backend.litellm_client.update_key.assert_not_called()
+
+
+# --- models of a key minted before the stamp -------------------------------------
+
+
+def test_an_unstamped_key_with_every_model_is_narrowed_to_the_offerings_list() -> None:
+    backend = _make_backend()
+    # Minted with every model before the offering named its ``models``.
+    record = _key(f"{RID}-1", "h1", models=[])
+    assert backend._reconciled_models(record) == SETTINGS["models"]
+
+
+def test_an_unstamped_named_key_only_loses_retired_models() -> None:
+    backend = _make_backend()
+    record = _key(f"{RID}-1", "h1", models=["gpt-4o", "retired"])
+    assert backend._reconciled_models(record) == ["gpt-4o"]
+
+
+# --- limit values -----------------------------------------------------------------
+
+
+def test_the_tighter_limit_is_chosen_by_number_not_by_text() -> None:
+    # As text, "9" < "10" is False and the looser 10 would win.
+    assert LiteLLMBackend._tighter_limits({"token_cost": "9"}, {"token_cost": "10"}) == {
+        "token_cost": 9.0
+    }
+    assert LiteLLMBackend._tighter_limits({"tpm": 100}, {"tpm": "250.5"}) == {"tpm": 100}
+
+
+def test_a_limit_that_is_not_a_finite_number_limits_nothing() -> None:
+    combined = LiteLLMBackend._tighter_limits(
+        {"token_cost": "abc", "tpm": float("nan")}, {"token_cost": 50, "rpm": float("inf")}
+    )
+    assert combined == {"token_cost": 50}
+
+
+# --- what reads as a resource pause --------------------------------------------
+
+
+def test_a_key_paused_on_its_own_does_not_hold_its_restored_resource() -> None:
+    backend = _make_backend()
+    # Paused with its resource, then on its own; the restore leaves its stamp.
+    stale = _key(
+        f"{RID}-1",
+        "h1",
+        blocked=True,
+        metadata={META_KEY_PAUSED: True, META_RESOURCE_PAUSED: True},
+    )
+    serving = _key(f"{RID}-2", "h2", metadata={META_RESOURCE_PAUSED: False})
+    backend.litellm_client.list_keys.return_value = [stale, serving]
+
+    backend.mint_resource_key(RID, [f"{RID}-1", f"{RID}-2"])
+
+    assert backend.litellm_client.generate_key.call_args.kwargs["blocked"] is False
+
+
+def test_a_key_blocked_for_another_reason_does_not_read_as_a_resource_pause() -> None:
+    backend = _make_backend()
+    # The resource's only key, blocked by hand (or after a failed rotation).
+    backend.litellm_client.list_keys.return_value = [
+        _key(f"{RID}-1", "h1", blocked=True, metadata={META_RESOURCE_PAUSED: False})
+    ]
+
+    backend.mint_resource_key(RID, [f"{RID}-1"])
+
+    assert backend.litellm_client.generate_key.call_args.kwargs["blocked"] is False
+
+
+def test_a_retried_rotation_lifts_the_block_a_failed_one_left() -> None:
+    backend = _make_backend()
+    backend.litellm_client.list_keys.return_value = [
+        _key(f"{RID}-1", "h1", blocked=True, metadata={META_RESOURCE_PAUSED: False})
+    ]
+    backend.litellm_client.regenerate_key.return_value = "sk-rotated"
+
+    assert backend.rotate_resource_key(f"{RID}-1", RID) == "sk-rotated"
+
+    assert _update_for(backend, "h1") == {
+        "blocked": False,
+        "metadata": {META_KEY_PAUSED: False, META_RESOURCE_PAUSED: False},
+    }
+
+
+def test_a_retried_rotation_with_settings_writes_the_key_serving() -> None:
+    backend = _make_backend()
+    backend.litellm_client.list_keys.return_value = [
+        _key(f"{RID}-1", "h1", blocked=True, metadata={META_RESOURCE_PAUSED: False})
+    ]
+    backend.litellm_client.regenerate_key.return_value = "sk-rotated"
+
+    backend.rotate_resource_key(f"{RID}-1", RID, limits={}, allowed_models=["gpt-4o"])
+
+    assert _update_for(backend, "h1")["blocked"] is False
+
+
+def test_a_restore_records_a_serving_key_from_before_the_stamp() -> None:
+    backend = _make_backend()
+    legacy = _key(f"{RID}-1", "h1")
+    backend.litellm_client.list_keys.return_value = [legacy]
+    backend.litellm_client.get_key.return_value = legacy
+
+    backend.restore_resource(RID)
+
+    # So an operator's later block of it is not read as an older agent's pause.
+    assert _update_for(backend, "h1") == {"metadata": {META_RESOURCE_PAUSED: False}}
+
+
+def test_an_integral_limit_string_stays_an_integer() -> None:
+    combined = LiteLLMBackend._tighter_limits({}, {"tpm": "100", "token_cost": "9.5"})
+    assert combined == {"tpm": 100, "token_cost": 9.5}
+    assert isinstance(combined["tpm"], int)
+
+
+def _proxy(backend: LiteLLMBackend, *keys: dict) -> dict:
+    """A proxy that keeps the keys' state across calls; ``/key/update`` replaces fields."""
+    store = {key["token"]: dict(key) for key in keys}
+    client = backend.litellm_client
+    client.list_keys.side_effect = lambda prefix: [dict(key) for key in store.values()]
+    client.get_key.side_effect = lambda token: dict(store[token]) if token in store else None
+    client.update_key.side_effect = lambda token, fields: store[token].update(fields)
+    return store
+
+
+def test_a_hand_block_survives_a_pause_and_restore_cycle() -> None:
+    backend = _make_backend()
+    store = _proxy(
+        backend,
+        _key(f"{RID}-1", "h1", blocked=True, metadata={META_RESOURCE_PAUSED: False}),
+        _key(f"{RID}-2", "h2", metadata={META_RESOURCE_PAUSED: False}),
+    )
+
+    backend.pause_resource(RID)
+    backend.restore_resource(RID)
+
+    assert store["h1"]["blocked"] is True
+    assert store["h2"]["blocked"] is False
+
+
+def test_a_failed_rotations_block_survives_a_pause_and_restore_cycle() -> None:
+    backend = _make_backend()
+    store = _proxy(backend, *_rotatable())
+    backend.litellm_client.regenerate_key.side_effect = LiteLLMBackendError("HTTP 500")
+    with pytest.raises(BackendError):
+        backend.rotate_resource_key(f"{RID}-1", RID)
+
+    backend.pause_resource(RID)
+    backend.restore_resource(RID)
+
+    # The previous holder still has the old secret.
+    assert store["h1"]["blocked"] is True
+
+
+def test_a_pause_writes_nothing_to_a_key_already_blocked() -> None:
+    backend = _make_backend()
+    _proxy(backend, _key(f"{RID}-1", "h1", blocked=True, metadata={META_RESOURCE_PAUSED: True}))
+
+    assert backend.pause_resource(RID) is True
+
+    backend.litellm_client.update_key.assert_not_called()
+
+
+def test_generated_keys_are_blocked_when_the_resource_was_paused_meanwhile() -> None:
+    backend = _make_backend()
+    sibling = _key(f"{RID}-1", "h1")
+    minted = _key(f"{RID}-2", "h2")
+    paused_sibling = _key(f"{RID}-1", "h1", blocked=True, metadata={META_RESOURCE_PAUSED: True})
+    backend.litellm_client.list_keys.side_effect = [[sibling], [paused_sibling, minted]]
+    backend.litellm_client.get_key.side_effect = {"h2": minted}.get
+
+    keys = list(backend.generate_resource_keys(RID, count=1))
+
+    assert [key["client_id"] for key in keys] == [f"{RID}-2"]
+    assert _update_for(backend, "h2") == {
+        "blocked": True,
+        "metadata": {META_RESOURCE_PAUSED: True},
+    }
+
+
+def test_a_pause_from_before_the_stamp_is_lifted_after_a_key_rotated_during_it() -> None:
+    backend = _make_backend()
+    # Paused by an older agent: both keys blocked, neither stamped.
+    store = _proxy(
+        backend,
+        _key(f"{RID}-1", "h1", blocked=True, models=["gpt-4o"]),
+        _key(f"{RID}-2", "h2", blocked=True),
+    )
+    backend.pause_resource(RID)
+    # Rotated for a handover while still paused: stamped as the resource's.
+    backend.litellm_client.regenerate_key.return_value = "sk-rotated"
+    backend.rotate_resource_key(f"{RID}-1", RID, limits={}, allowed_models=["gpt-4o"])
+
+    backend.restore_resource(RID)
+
+    assert store["h1"]["blocked"] is False
+    assert store["h2"]["blocked"] is False
+
+
+def test_a_pause_leaves_an_older_hand_block_beside_serving_siblings_unstamped() -> None:
+    backend = _make_backend()
+    store = _proxy(backend, _key(f"{RID}-1", "h1", blocked=True), _key(f"{RID}-2", "h2"))
+
+    backend.pause_resource(RID)
+    backend.restore_resource(RID)
+
+    assert store["h1"]["blocked"] is True
+    assert store["h2"]["blocked"] is False
+
+
+def test_an_older_pause_stamped_only_in_part_is_still_lifted() -> None:
+    backend = _make_backend()
+    store = _proxy(
+        backend,
+        _key(f"{RID}-1", "h1", blocked=True),
+        _key(f"{RID}-2", "h2", blocked=True),
+    )
+    write = backend.litellm_client.update_key.side_effect
+    failures = iter([None, LiteLLMBackendError("HTTP 503")])
+
+    def flaky(token: str, fields: dict) -> None:
+        failure = next(failures, None)
+        if failure is not None:
+            raise failure
+        write(token, fields)
+
+    # The first pass after the upgrade stamps -1, and the write for -2 fails.
+    backend.litellm_client.update_key.side_effect = flaky
+    backend.pause_resource(RID)
+    assert store["h1"]["metadata"][META_RESOURCE_PAUSED] is True
+    assert "metadata" not in store["h2"]
+
+    backend.pause_resource(RID)
+    backend.restore_resource(RID)
+
+    assert store["h1"]["blocked"] is False
+    assert store["h2"]["blocked"] is False
+
+
+def test_a_pause_records_an_older_hand_block_as_not_the_resources() -> None:
+    backend = _make_backend()
+    store = _proxy(backend, _key(f"{RID}-1", "h1", blocked=True), _key(f"{RID}-2", "h2"))
+
+    backend.pause_resource(RID)
+
+    assert store["h1"]["metadata"][META_RESOURCE_PAUSED] is False
+    assert store["h2"]["metadata"][META_RESOURCE_PAUSED] is True
+
+
+def test_a_restore_keeps_an_older_hand_block_after_its_sibling_is_paused() -> None:
+    backend = _make_backend()
+    store = _proxy(backend, _key(f"{RID}-1", "h1", blocked=True), _key(f"{RID}-2", "h2"))
+    backend.restore_resource(RID)
+    assert store["h1"]["metadata"][META_RESOURCE_PAUSED] is False
+
+    # The sibling reaches its own limit; the leaked key must still not come back.
+    store["h2"].update(blocked=True, metadata={META_KEY_PAUSED: True})
+    backend.restore_resource(RID)
+
+    assert store["h1"]["blocked"] is True
+
+
+def test_a_restore_keeps_an_older_hand_block_after_its_sibling_is_deleted() -> None:
+    backend = _make_backend()
+    store = _proxy(backend, _key(f"{RID}-1", "h1", blocked=True), _key(f"{RID}-2", "h2"))
+    backend.restore_resource(RID)
+
+    del store["h2"]
+    backend.restore_resource(RID)
+
+    assert store["h1"]["blocked"] is True
+
+
+def test_an_older_pause_whose_restore_failed_part_way_is_lifted_next_time() -> None:
+    backend = _make_backend()
+    store = _proxy(
+        backend,
+        _key(f"{RID}-1", "h1", blocked=True),
+        _key(f"{RID}-2", "h2", blocked=True),
+    )
+    write = backend.litellm_client.update_key.side_effect
+
+    def flaky(token: str, fields: dict) -> None:
+        if token == "h2" and fields.get("blocked") is False:
+            raise LiteLLMBackendError("HTTP 502")
+        write(token, fields)
+
+    backend.litellm_client.update_key.side_effect = flaky
+    assert backend.restore_resource(RID) is False
+    # Still blocked, but recorded as the pause's, so the next restore lifts it.
+    assert store["h2"]["blocked"] is True
+    assert store["h2"]["metadata"][META_RESOURCE_PAUSED] is True
+    backend.litellm_client.update_key.side_effect = write
+
+    assert backend.restore_resource(RID) is True
+    assert store["h1"]["blocked"] is False
+    assert store["h2"]["blocked"] is False
+
+
+def test_recording_a_key_skips_one_whose_state_changed_since_the_listing() -> None:
+    backend = _make_backend()
+    store = _proxy(backend, _key(f"{RID}-1", "h1"))
+    listed = dict(store["h1"])
+    store["h1"]["blocked"] = True  # blocked since the listing
+
+    backend._stamp_serving(f"{RID}-1", listed)
 
     backend.litellm_client.update_key.assert_not_called()

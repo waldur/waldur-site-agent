@@ -465,3 +465,24 @@ def test_the_usage_client_shares_the_settings_defaults() -> None:
     client = LiteLLMUsageClient({**SETTINGS, "verify_ssl": None, "timeout": None})
     assert client.verify_ssl is True
     assert client.timeout == DEFAULT_TIMEOUT
+
+
+@mock.patch("waldur_site_agent_litellm.usage_client.MAX_PAGES", 2)
+@mock.patch("waldur_site_agent_litellm.usage_client.httpx.Client")
+def test_a_walk_that_reaches_the_page_cap_fails_instead_of_reporting_part(
+    mock_client_cls: mock.Mock,
+) -> None:
+    # A month is reported whole and may go down, so a truncated one would overwrite a
+    # complete one in Waldur.
+    page = _ok(
+        {
+            "results": [_day("2026-08-01", {"h1": _entry("res1-1", 5, 7, 0.5)})],
+            "metadata": {"has_more": True, "total_pages": 5},
+        }
+    )
+    mock_client_cls.return_value.get.return_value = page
+
+    with pytest.raises(LiteLLMUsageBackendError, match="more than 2 pages"):
+        _client().get_usage_rows("2026-08-01", "2026-08-31")
+
+    assert mock_client_cls.return_value.get.call_count == 2

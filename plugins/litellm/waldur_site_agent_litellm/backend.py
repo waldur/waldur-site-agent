@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 import re
 import threading
 import time
@@ -99,6 +100,11 @@ _BUDGET_NAMES = (*_LIMIT_FIELDS, *_SPEND_LIMITS.values())
 #
 # ``waldur_key_paused``: the key was paused on its own (a per-key pause), not because
 # its resource is paused. A resource restore must leave such a key blocked.
+# ``waldur_resource_paused``: the key's ``blocked`` was last written for its resource --
+# True when the agent blocked it because the resource is paused, False when it wrote it
+# serving. A resource restore unblocks only a key stamped True, so a key an operator
+# blocked on the proxy by hand (a leaked one, say) stays blocked. A key written before
+# the stamp existed carries neither value; see ``_blocked_for_resource``.
 # ``waldur_key_limits``: the key's own limits, by Waldur component name.
 # ``waldur_resource_limits``: the resource's limits as last reconciled. A key added
 # between two reconciliations starts from them: the per-key command carries only the
@@ -117,6 +123,7 @@ _BUDGET_NAMES = (*_LIMIT_FIELDS, *_SPEND_LIMITS.values())
 # x}}``. The proxy counts a window per key hash, so the new key's windows start at 0;
 # every budget written while the window is still the one ``since`` names is net of this.
 META_KEY_PAUSED = "waldur_key_paused"
+META_RESOURCE_PAUSED = "waldur_resource_paused"
 META_KEY_LIMITS = "waldur_key_limits"
 META_RESOURCE_LIMITS = "waldur_resource_limits"
 META_KEY_MODELS = "waldur_key_models"
@@ -190,6 +197,35 @@ _BACKEND_ID_SOURCES = (BACKEND_ID_SOURCE_SLUG, BACKEND_ID_SOURCE_UUID)
 CLAIM_CREATED = "created"  # made the record
 CLAIM_OPENED = "opened"  # opened this resource's period on a record that existed
 CLAIM_HELD = "held"  # the resource already held it open
+
+
+def _finite_limit(name: str, value: object) -> float | None:
+    """A limit value as a finite number, or None when it is none or cannot be one.
+
+    Waldur sends numbers, or decimals as strings; a stamp read back off a key is JSON.
+    A number is kept as it is (an ``int`` stays one, for ``tpm_limit``), a numeric
+    string is read as a float. A value that is not a finite number limits nothing and
+    is dropped with a warning, rather than failing the pass over every key for one bad
+    value.
+    """
+    if value is None:
+        return None
+    number: float | None = None
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        number = value
+    elif isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            number = None
+        else:
+            # "100" stays an int for ``tpm_limit``; "9.5" is a float.
+            if number.is_integer() and value.strip().lstrip("+-").isdigit():
+                number = int(number)
+    if number is None or not math.isfinite(number):
+        logger.warning("Ignoring limit %s=%r: it is not a finite number", name, value)
+        return None
+    return number
 
 
 class LiteLLMBackend(backends.BaseBackend):
@@ -421,11 +457,13 @@ class LiteLLMBackend(backends.BaseBackend):
     def _slot_pattern(resource_backend_id: str) -> re.Pattern:
         """Match only this resource's own slots.
 
-        The pattern is anchored on both ends and the number is the whole tail, never a
-        prefix: matching by prefix alone lets resource ``proj`` capture ``proj-extra-1``,
-        so a pause or a terminate would fan out across resource boundaries.
+        Used with ``fullmatch`` only, so the number is the whole tail, never a prefix:
+        matching by prefix alone lets resource ``proj`` capture ``proj-extra-1``, so a
+        pause or a terminate would fan out across resource boundaries. ``$`` would also
+        let an alias with a trailing newline through, and the regex digit class takes
+        digits from any script; neither is an alias this module writes.
         """
-        return re.compile(rf"^{re.escape(resource_backend_id)}-\d+$")
+        return re.compile(rf"{re.escape(resource_backend_id)}-[0-9]+")
 
     def _resource_keys(self, resource_backend_id: str) -> dict:
         """Return ``{alias: record}`` for every key the resource owns.
@@ -437,7 +475,7 @@ class LiteLLMBackend(backends.BaseBackend):
         found = {}
         for record in self.litellm_client.list_keys(self._alias_prefix(resource_backend_id)):
             alias = record.get("key_alias")
-            if alias and pattern.match(alias):
+            if isinstance(alias, str) and pattern.fullmatch(alias):
                 found[alias] = record
         return found
 
@@ -486,6 +524,149 @@ class LiteLLMBackend(backends.BaseBackend):
     def _is_self_paused(cls, record: dict) -> bool:
         """Whether the key is paused on its own, rather than with its resource."""
         return bool(cls._key_metadata(record).get(META_KEY_PAUSED))
+
+    @classmethod
+    def _resource_pause_stamp(cls, record: dict) -> bool | None:
+        """``META_RESOURCE_PAUSED`` on the key: None on a key written before it existed."""
+        value = cls._key_metadata(record).get(META_RESOURCE_PAUSED)
+        return None if value is None else bool(value)
+
+    def _blocked_for_resource(self, record: dict, records: dict) -> bool:
+        """Whether a blocked key was blocked by the agent for its resource's pause.
+
+        Only such a key is the resource restore's to unblock: one blocked on the proxy
+        by hand -- an operator shutting off a leaked key -- has to stay blocked. The
+        stamp says which (``META_RESOURCE_PAUSED``).
+
+        A key the plugin wrote before the stamp existed has none. It is read as blocked
+        with its resource when it looks the way a resource pause left keys: every key of
+        the resource not paused on its own is blocked, and none of them is stamped as
+        blocked for another reason. A sibling stamped blocked for the resource does not
+        break the rule, so a pause pass that stamped only some of an older agent's keys
+        before it failed still reads the rest as paused. One blocked key beside serving
+        siblings, or beside one stamped ``False``, is a hand-made block.
+        """
+        stamp = self._resource_pause_stamp(record)
+        if stamp is not None:
+            return stamp
+        candidates = [other for other in records.values() if not self._is_self_paused(other)]
+        return all(
+            other.get("blocked") and self._resource_pause_stamp(other) is not False
+            for other in candidates
+        )
+
+    def _block_for_resource(self, token: str, records: dict | None = None) -> bool:
+        """Block a serving key for its resource's pause, stamping why in the same write.
+
+        One ``/key/update`` for both, so the key is never blocked without the stamp
+        that lets the restore lift it. A key already blocked is left as it is, for
+        whatever reason it is blocked: stamping it would make the restore lift a block
+        made by hand or after a failed rotation, and a write per cycle would widen the
+        window in which a per-key pause from the other agent process -- which this
+        process's lock does not cover -- is dropped by the metadata written back.
+
+        The one exception is a blocked key written before the stamp existed: it is
+        stamped once, with why it is blocked as ``_blocked_for_resource`` reads it
+        against ``records`` (the resource's keys as listed before this pause). ``True``
+        for an older agent's pause, so a sibling stamped later -- minted or rotated
+        during the pause -- does not strand it; ``False`` for a hand block beside
+        serving siblings, so the siblings this pause blocks do not make it read as
+        paused with them at the restore.
+        Returns False when the proxy no longer holds the key.
+        """
+        with _KEY_METADATA_LOCK:
+            current = self.litellm_client.get_key(token)
+            if not isinstance(current, dict):
+                return False
+            stamp = True
+            if current.get("blocked"):
+                if (
+                    records is None
+                    or self._resource_pause_stamp(current) is not None
+                    or self._is_self_paused(current)
+                ):
+                    return True
+                # Written before the stamp existed: record why it is blocked, judged
+                # against the keys as they were before this pause blocked any.
+                stamp = self._blocked_for_resource(current, records)
+            metadata = {**self._key_metadata(current), META_RESOURCE_PAUSED: stamp}
+            self.litellm_client.update_key(token, {"blocked": True, "metadata": metadata})
+        return True
+
+    def _stamp_serving(self, alias: str, record: dict, *, stamp: bool = False) -> None:
+        """Record why a key written before the stamp existed is blocked or serving.
+
+        ``stamp`` is whether its resource holds it: ``True`` only for a key an older
+        agent blocked for the resource's pause.
+
+        For a serving key: without it, an operator's first block of it on the proxy
+        looks like a pause by an older agent (``_blocked_for_resource``) when it is the
+        resource's only key, and the next restore would lift it. For a key the restore
+        found blocked by hand: the verdict is kept, rather than judged again once its
+        siblings no longer serve. Only the metadata is written, once per key, and only
+        while the key is as it was listed; a failure is logged and the next restore
+        tries again.
+        """
+        token = self._token(record)
+        if not token:
+            return
+        try:
+            with _KEY_METADATA_LOCK:
+                current = self.litellm_client.get_key(token)
+                if (
+                    not isinstance(current, dict)
+                    or bool(current.get("blocked")) != bool(record.get("blocked"))
+                    or self._is_self_paused(current)
+                    or self._resource_pause_stamp(current) is not None
+                ):
+                    return
+                metadata = {**self._key_metadata(current), META_RESOURCE_PAUSED: stamp}
+                self.litellm_client.update_key(token, {"metadata": metadata})
+        except LiteLLMBackendError as exc:
+            logger.warning("Unable to record why key %s is blocked or serving: %s", alias, exc)
+
+    def _lift_resource_block(self, token: str, alias: str, records: dict) -> bool:
+        """Unblock a key its resource's pause blocked; False when the proxy lost it.
+
+        Read again under the lock first: a per-key pause or a hand-made block landing
+        since the listing must stay, and was Waldur's or the operator's to make.
+        """
+        with _KEY_METADATA_LOCK:
+            current = self.litellm_client.get_key(token)
+            if not isinstance(current, dict):
+                return False
+            if self._is_self_paused(current) or not self._blocked_for_resource(
+                current, {**records, alias: current}
+            ):
+                return True
+            metadata = {**self._key_metadata(current), META_RESOURCE_PAUSED: False}
+            self.litellm_client.update_key(token, {"blocked": False, "metadata": metadata})
+        return True
+
+    def _hold_if_paused_since(self, resource_backend_id: str, alias: str) -> None:
+        """Block a key just minted live when its resource was paused meanwhile.
+
+        The pause state is read before ``/key/generate``, and a resource pause landing
+        between the two lists the keys without the new one, so it would serve on a
+        paused resource until the next status pass. Read again now, with the new key
+        left out of the evidence -- it is the one serving. A failed read is logged: the
+        key is minted, and failing here would strand it unreported.
+        """
+        try:
+            records = self._resource_keys(resource_backend_id)
+            record = records.pop(alias, None)
+            if record is None or record.get("blocked"):
+                return
+            if not self._resource_is_paused(resource_backend_id, records):
+                return
+            token = self._require_token(alias, record)
+            self._block_for_resource(token)
+        except BackendError:
+            logger.exception("Unable to check whether key %s's resource was paused", alias)
+            return
+        logger.warning(
+            "Resource %s was paused while key %s was minted; blocked it", resource_backend_id, alias
+        )
 
     def _mapped_limits(
         self, limits: dict | None, spending_limits: dict | None = None
@@ -557,13 +738,23 @@ class LiteLLMBackend(backends.BaseBackend):
         """
         if resource_backend_id in self._paused_resources:
             return True
+        # A key paused on its own says nothing about the resource -- not even its
+        # stamp, which a restore leaves as the resource's pause wrote it.
+        candidates = [record for record in records.values() if not self._is_self_paused(record)]
+        if any(
+            record.get("blocked") and self._resource_pause_stamp(record) for record in candidates
+        ):
+            # The agent blocked a key for this resource's pause and has not lifted it.
+            return True
         # Without the record above (another instance paused it, or the agent
         # restarted since), the keys are the evidence: every key not paused on its own
-        # is blocked. No such key left to judge by means not paused.
+        # is blocked. A key stamped as not blocked for its resource -- blocked by hand,
+        # or after a failed rotation -- is no evidence either way. No key left to
+        # judge by means not paused.
         blocked = [
             bool(record.get("blocked"))
-            for record in records.values()
-            if not self._is_self_paused(record)
+            for record in candidates
+            if not (record.get("blocked") and self._resource_pause_stamp(record) is False)
         ]
         return bool(blocked) and all(blocked)
 
@@ -751,6 +942,10 @@ class LiteLLMBackend(backends.BaseBackend):
         Yields rather than returning a list so the caller reports each key before the
         next is minted. Minting all of them first strands any key created before a
         mid-loop failure — live at the proxy, with no row in Waldur to rotate it by.
+
+        Each key is stamped with every model (``["*"]``), the list it is minted with:
+        without the stamp, a key minted before the offering named its ``models`` would
+        keep calling every model the proxy serves.
         """
         existing = self._resource_keys(resource_backend_id)
         blocked = self._resource_is_paused(resource_backend_id, existing)
@@ -759,9 +954,18 @@ class LiteLLMBackend(backends.BaseBackend):
         for _ in range(count):
             alias = next(free)
             response = self._mint(
-                alias, blocked=blocked, limits=limits, metadata={META_RESOURCE_LIMITS: limits}
+                alias,
+                blocked=blocked,
+                limits=limits,
+                metadata={
+                    META_RESOURCE_LIMITS: limits,
+                    META_KEY_MODELS: [ALL_MODELS],
+                    META_RESOURCE_PAUSED: blocked,
+                },
             )
             logger.info("Generated LiteLLM key %s (blocked=%s)", alias, blocked)
+            if not blocked:
+                self._hold_if_paused_since(resource_backend_id, alias)
             yield {"client_id": alias, "api_key": response["key"]}
 
     def _free_aliases(self, resource_backend_id: str, taken: set) -> Iterator[str]:
@@ -987,13 +1191,17 @@ class LiteLLMBackend(backends.BaseBackend):
         In ``key_limits`` a 0 means the key has no limit of its own (the per-key
         contract), so it never wins over the resource's. In ``resource_limits`` a 0
         stays a cap of 0, as it always has on this plugin.
+
+        Each value is read as a finite number first (``_finite_limit``): a decimal
+        string compared with a number, or two strings compared with each other, would
+        not pick the tighter one -- ``"9" < "10"`` is False.
         """
         combined: dict = {}
         for name in _BUDGET_NAMES:
-            own = key_limits.get(name)
+            own = _finite_limit(name, key_limits.get(name))
             if not own:
                 own = None
-            shared = resource_limits.get(name)
+            shared = _finite_limit(name, resource_limits.get(name))
             if own is None:
                 value = shared
             elif shared is None:
@@ -1298,15 +1506,19 @@ class LiteLLMBackend(backends.BaseBackend):
         offering's list as it is now, and a named list keeps only the names the
         offering still serves, or none.
 
-        A key written before the stamp existed only loses the models the offering no
-        longer serves; nothing is added to it, since what Waldur allows it is not known.
-        An unrestricted offering (no ``models``) drops nothing from such a key.
+        A key written before the stamp existed with an empty list -- every model, as
+        the proxy reads it -- is read as stamped every model, so it is narrowed to the
+        offering's list: a key minted before the offering named its ``models`` would
+        otherwise call every model the proxy serves. One with a named list only loses
+        the models the offering no longer serves; nothing is added to it, since what
+        Waldur allows it is not known. An unrestricted offering (no ``models``) drops
+        nothing from such a key.
         """
-        current = record.get("models")
-        if not isinstance(current, list):
-            current = []
-        current = [str(model) for model in current]
+        listed = record.get("models")
+        current = [str(model) for model in listed] if isinstance(listed, list) else []
         stamp = self._key_metadata(record).get(META_KEY_MODELS)
+        if not isinstance(stamp, list) and listed == []:
+            stamp = [ALL_MODELS]
         if isinstance(stamp, list):
             names = [str(model) for model in stamp]
             if names == [ALL_MODELS]:
@@ -1319,8 +1531,7 @@ class LiteLLMBackend(backends.BaseBackend):
                 wanted = names
         else:
             if not self.models or not current:
-                # An empty list on the proxy is every model; narrowing it would be a
-                # guess at what Waldur allows the key.
+                # No ``models`` read off the key at all: nothing to narrow it from.
                 return None
             wanted = [
                 name for name in current if name == NO_MODELS or name in self.models
@@ -1384,9 +1595,13 @@ class LiteLLMBackend(backends.BaseBackend):
         open-source proxy the fallback is delete-then-mint under the same alias — the
         delete is what frees the alias, which LiteLLM requires to be globally unique.
 
-        ``known_client_ids`` is accepted and ignored: a rotation reuses an existing
-        alias rather than allocating a new one, so a lost reply leaves no key behind
-        for Waldur to lose track of.
+        ``client_id`` has to be one of the resource's slots, and a slot the proxy lost
+        is minted back only when it is one of ``known_client_ids``, the ids Waldur
+        holds for the resource -- None, Waldur's list could not be read, refuses it.
+        Waldur sets a key's client_id only from what this agent reported, so this is
+        defence in depth: a rotation naming any other id would mint a key under it.
+        A rotation of a key the proxy holds reuses its alias, so a lost reply leaves no
+        key behind for Waldur to lose track of.
 
         Waldur rotates only a key it shows as serving and settles it OK, so a key
         still paused on its own here is the residue of a pause whose acknowledgement
@@ -1405,10 +1620,19 @@ class LiteLLMBackend(backends.BaseBackend):
         ``spending_limits`` are the key's own per period, as on a mint
         (``_key_own_limits``).
         """
-        del known_client_ids
+        if not self._slot_pattern(resource_backend_id).fullmatch(client_id):
+            msg = f"{client_id!r} is not a key slot of resource {resource_backend_id}"
+            raise LiteLLMBackendError(msg)
         records = self._resource_keys(resource_backend_id)
         record = records.get(client_id)
         if record is None:
+            if known_client_ids is None or client_id not in known_client_ids:
+                msg = (
+                    f"LiteLLM key {client_id} is missing from the proxy and Waldur's "
+                    "keys of the resource could not be read or do not include it; not "
+                    "minting it back"
+                )
+                raise LiteLLMBackendError(msg)
             return self._mint_lost_key(
                 client_id,
                 resource_backend_id,
@@ -1441,7 +1665,11 @@ class LiteLLMBackend(backends.BaseBackend):
         # The delete-and-mint below carries this metadata over outside the lock; a
         # budget written meanwhile is recomputed by the next pass.
         with _KEY_METADATA_LOCK:
-            metadata = {**self._current_metadata(token, record), META_KEY_PAUSED: False}
+            metadata = {
+                **self._current_metadata(token, record),
+                META_KEY_PAUSED: False,
+                META_RESOURCE_PAUSED: blocked,
+            }
             if has_settings:
                 fields, deduction = self._key_fields(
                     own_limits,
@@ -1467,27 +1695,31 @@ class LiteLLMBackend(backends.BaseBackend):
                         "metadata": metadata,
                     },
                 )
+            elif self_paused or record.get("blocked"):
+                # Lifted before the regenerate, which changes the hash this write needs:
+                # a stale pause of its own, or a block left by a failed rotation or put
+                # on by hand -- the rotation replaces the secret it was meant to stop.
+                self.litellm_client.update_key(token, {"blocked": blocked, "metadata": metadata})
+
+        def follow_chat(key: dict | None) -> None:
+            """The holder's chat follows the key, once its secret has changed.
+
+            Not before: a handed-over key's chat would move to its new holder while
+            the old secret, which the previous holder has, still served.
+            """
+            if has_settings:
+                self._follow_key_chat(resource_backend_id, client_id, None if blocked else models)
             elif self_paused:
-                # Lifted before the regenerate, which changes the hash this write needs.
-                self.litellm_client.update_key(
-                    token, {"blocked": blocked, "metadata": metadata}
-                )
-        if has_settings:
-            self._follow_key_chat(resource_backend_id, client_id, None if blocked else models)
-        elif self_paused:
-            # The core's restore ran while the key was still paused, so it skipped the
-            # holder; their chat comes back with the key. A chat-side failure must not
-            # fail the rotation: the next membership sync reopens it.
-            try:
-                current = self.litellm_client.get_key(token)
-                for email, holder in self._key_holders(resource_backend_id, client_id).items():
-                    self._apply_key_chat(
-                        email,
-                        None if blocked else (current if isinstance(current, dict) else record),
-                        full_name=holder.get("user_alias"),
-                    )
-            except BackendError:
-                logger.exception("Unable to reopen the chat of key %s's holder", client_id)
+                # The core's restore ran while the key was still paused, so it skipped
+                # the holder; their chat comes back with the key. A chat-side failure
+                # must not fail the rotation: the next membership sync reopens it.
+                try:
+                    for email, holder in self._key_holders(resource_backend_id, client_id).items():
+                        self._apply_key_chat(
+                            email, None if blocked else key, full_name=holder.get("user_alias")
+                        )
+                except BackendError:
+                    logger.exception("Unable to reopen the chat of key %s's holder", client_id)
 
         try:
             new_key = self.litellm_client.regenerate_key(token)
@@ -1497,8 +1729,13 @@ class LiteLLMBackend(backends.BaseBackend):
                 "delete-and-mint",
                 client_id,
             )
+        except BackendError:
+            self._block_after_failed_rotation(client_id, token, record)
+            raise
         else:
             logger.info("Rotated LiteLLM key %s in place", client_id)
+            # Without settings the key's models are the ones it had.
+            follow_chat(record)
             return new_key
 
         if not has_settings:
@@ -1521,7 +1758,34 @@ class LiteLLMBackend(backends.BaseBackend):
             spend=self._month_spend(record),
         )["key"]
         logger.info("Rotated LiteLLM key %s by delete-and-mint (blocked=%s)", client_id, blocked)
+        if not blocked:
+            self._hold_if_paused_since(resource_backend_id, client_id)
+        follow_chat({"models": models} if isinstance(models, list) else record)
         return new_key
+
+    def _block_after_failed_rotation(self, client_id: str, token: str, record: dict) -> None:
+        """Block a key whose in-place regenerate failed, so its old secret stops serving.
+
+        Waldur rotates a key that changes hands, and the old secret is what the previous
+        holder has: left serving, it outlives the handover. The rotation errs in
+        Waldur, and the next one -- or an update or resume -- writes the key serving
+        again. Stamped not paused for its resource, so a resource restore leaves it.
+        A failed block is logged; the rotation's own error is what is raised.
+        """
+        try:
+            with _KEY_METADATA_LOCK:
+                metadata = {
+                    **self._current_metadata(token, record),
+                    META_RESOURCE_PAUSED: False,
+                }
+                self.litellm_client.update_key(token, {"blocked": True, "metadata": metadata})
+        except BackendError:
+            logger.exception("Unable to block key %s after its rotation failed", client_id)
+            return
+        logger.warning(
+            "Rotating LiteLLM key %s in place failed; blocked it so its old secret stops serving",
+            client_id,
+        )
 
     def _carry_window_spend(self, alias: str, limits: dict, metadata: dict) -> dict:
         """``limits`` with the slot's window spend so far taken off its day and week caps.
@@ -1601,6 +1865,7 @@ class LiteLLMBackend(backends.BaseBackend):
         or a resume from Waldur writes its settings and lifts the pause. Minting it
         with the offering's models instead would widen a restricted key, and its chat.
         """
+        resource_paused = self._resource_is_paused(resource_backend_id, records)
         if limits is None and allowed_models is None:
             logger.warning(
                 "Key %s is missing from the proxy and its settings in Waldur are not "
@@ -1611,12 +1876,16 @@ class LiteLLMBackend(backends.BaseBackend):
             models = [NO_MODELS]
             blocked = True
             limits_to_apply = resource_limits
-            metadata = {META_KEY_PAUSED: True, META_RESOURCE_LIMITS: resource_limits}
+            metadata = {
+                META_KEY_PAUSED: True,
+                META_RESOURCE_LIMITS: resource_limits,
+                META_RESOURCE_PAUSED: resource_paused,
+            }
         else:
             # Checked before anything is created: a refused list leaves nothing behind.
             models = self._key_models(allowed_models)
             own_limits = self._key_own_limits(limits, spending_limits)
-            blocked = self._resource_is_paused(resource_backend_id, records)
+            blocked = resource_paused
             # Net of the holder's chat, as on a rotation: the full budget would let the
             # new key spend what its holder already used in chat until the next pass.
             # Unreadable chat takes nothing off; the lost key's last deduction went
@@ -1633,6 +1902,7 @@ class LiteLLMBackend(backends.BaseBackend):
                 META_KEY_LIMITS: own_limits,
                 META_RESOURCE_LIMITS: resource_limits,
                 META_KEY_MODELS: self._models_stamp(allowed_models),
+                META_RESOURCE_PAUSED: blocked,
             }
             self._record_chat_deduction(metadata, deduction)
             logger.warning("Key %s is missing from the proxy; minting a replacement", client_id)
@@ -1643,6 +1913,8 @@ class LiteLLMBackend(backends.BaseBackend):
             models=models,
             metadata=metadata,
         )["key"]
+        if not blocked:
+            self._hold_if_paused_since(resource_backend_id, client_id)
         # The holder's chat follows the new key, as after an update.
         self._follow_key_chat(resource_backend_id, client_id, None if blocked else models)
         return new_key
@@ -1720,9 +1992,12 @@ class LiteLLMBackend(backends.BaseBackend):
                 META_KEY_LIMITS: own_limits,
                 META_RESOURCE_LIMITS: resource_limits,
                 META_KEY_MODELS: self._models_stamp(allowed_models),
+                META_RESOURCE_PAUSED: blocked,
             },
         )
         logger.info("Minted LiteLLM key %s (blocked=%s)", alias, blocked)
+        if not blocked:
+            self._hold_if_paused_since(resource_backend_id, alias)
         return {"client_id": alias, "api_key": response["key"]}
 
     def pause_resource_key(self, client_id: str, resource_backend_id: str) -> None:
@@ -1823,6 +2098,7 @@ class LiteLLMBackend(backends.BaseBackend):
             metadata = {
                 **current,
                 META_KEY_PAUSED: False,
+                META_RESOURCE_PAUSED: blocked,
                 META_KEY_LIMITS: own_limits,
                 META_RESOURCE_LIMITS: resource_limits,
                 META_KEY_MODELS: self._models_stamp(allowed_models),
@@ -1970,8 +2246,11 @@ class LiteLLMBackend(backends.BaseBackend):
         A key the proxy no longer holds is not a failure: it cannot serve traffic, so
         the resource is paused as far as this is concerned.
 
-        A key already paused on its own is blocked again, harmlessly; its own pause
-        is left recorded, so the resource's restore does not lift it.
+        A key already paused on its own keeps its own pause recorded, so the
+        resource's restore does not lift it. A serving key is
+        blocked and stamped blocked for its resource (``META_RESOURCE_PAUSED``), which is
+        what the restore goes by; a key already blocked is left alone
+        (``_block_for_resource``).
         """
         self._paused_resources.add(resource_backend_id)
         records = self._resource_keys(resource_backend_id)
@@ -1994,7 +2273,7 @@ class LiteLLMBackend(backends.BaseBackend):
                 paused = False
                 continue
             try:
-                if not self.litellm_client.block(token):
+                if not self._block_for_resource(token, records):
                     logger.info("Key %s is already gone from the proxy", alias)
             except LiteLLMBackendError:
                 # A swallowed pause silently defeats quota enforcement — the over-limit
@@ -2013,12 +2292,19 @@ class LiteLLMBackend(backends.BaseBackend):
         only a portal-driven rotation can replace one.
 
         A key paused on its own stays blocked: the resource coming back does not bring
-        it back. It counts as restored, since it is in the state Waldur shows.
+        it back. It counts as restored, since it is in the state Waldur shows. So does a
+        key blocked other than for the resource's pause (``_blocked_for_resource``) --
+        by an operator on the proxy, say: this runs every membership sync, and
+        unblocking it would undo the operator's block within the hour.
 
         Only a key read as blocked is unblocked, and it is read again just before: this
         runs every membership-sync cycle, and a per-key pause landing between the listing
         and the unblock would otherwise be undone -- after Waldur had already been told
         the key is paused, so nothing would ever pause it again.
+
+        A key written before ``META_RESOURCE_PAUSED`` existed gets it here, metadata
+        only: ``True`` on an older agent's paused keys before any is lifted, ``False`` on
+        a key blocked by hand beside serving siblings and on each serving key.
 
         Where key budgets have their holders' chat taken off, they are recomputed here
         too (``_write_key_budgets``), from the limits stamped on each key.
@@ -2035,6 +2321,18 @@ class LiteLLMBackend(backends.BaseBackend):
         restored = self._set_chat_access_for_resource(
             resource_backend_id, enabled=True, key_records=records
         )
+        # An older agent's pause is recorded on all its keys before any is lifted: the
+        # listing shows them all blocked together only now. Lifted one by one, a key
+        # whose unblock failed would read as blocked by hand beside its lifted siblings
+        # at the next restore, and stay blocked for good.
+        for alias, record in records.items():
+            if (
+                record.get("blocked")
+                and self._resource_pause_stamp(record) is None
+                and not self._is_self_paused(record)
+                and self._blocked_for_resource(record, records)
+            ):
+                self._stamp_serving(alias, record, stamp=True)
         for alias, record in records.items():
             if self._is_self_paused(record) and not record.get("blocked"):
                 # Paused on its own but serving: a pause that landed between an earlier
@@ -2054,7 +2352,20 @@ class LiteLLMBackend(backends.BaseBackend):
                     except LiteLLMBackendError as exc:
                         logger.warning("Unable to re-block paused key %s: %s", alias, exc)
                 continue
+            if not record.get("blocked") and self._resource_pause_stamp(record) is None:
+                self._stamp_serving(alias, record)
+                continue
             if self._is_self_paused(record) or not record.get("blocked"):
+                continue
+            if not self._blocked_for_resource(record, records):
+                logger.info(
+                    "Key %s was not blocked for its resource's pause; leaving it blocked",
+                    alias,
+                )
+                if self._resource_pause_stamp(record) is None:
+                    # Kept, so a later restore -- once its serving siblings are paused
+                    # on their own or deleted -- does not read it as an older pause.
+                    self._stamp_serving(alias, record)
                 continue
             token = self._token(record)
             if not token:
@@ -2062,14 +2373,7 @@ class LiteLLMBackend(backends.BaseBackend):
                 restored = False
                 continue
             try:
-                current = self.litellm_client.get_key(token)
-                if current is None:
-                    logger.warning("Key %s is gone from the proxy and cannot be restored", alias)
-                    restored = False
-                    continue
-                if self._is_self_paused(current):
-                    continue
-                if not self.litellm_client.unblock(token):
+                if not self._lift_resource_block(token, alias, records):
                     logger.warning("Key %s is gone from the proxy and cannot be restored", alias)
                     restored = False
             except LiteLLMBackendError as exc:
@@ -3201,7 +3505,7 @@ class LiteLLMBackend(backends.BaseBackend):
     @staticmethod
     def _slot(alias: str) -> int:
         tail = alias.rsplit("-", 1)[-1]
-        return int(tail) if tail.isdigit() else 0
+        return int(tail) if tail.isascii() and tail.isdigit() else 0
 
     def _chat_key_choice(self, assignments: dict, records: dict) -> dict:
         """Return ``{username: alias}``: the one key that carries each person's chat.

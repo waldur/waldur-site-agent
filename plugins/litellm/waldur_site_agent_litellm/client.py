@@ -12,6 +12,7 @@ It also manages LiteLLM *users*, which exist for a different reason than keys: s
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -33,6 +34,38 @@ MAX_PAGES = 1000
 # 400 rather than 404 on some of these paths, so the status code alone cannot tell an
 # absent user from a malformed request -- see ``_request``.
 _MISSING_ENTITY_MARKERS = ("does not exist", "not found", "no user found")
+
+# Path segments that name one object -- a key's hash, an Open WebUI user or group id --
+# and are masked wherever a path goes into an error message. Those messages reach the
+# key's ``error_message`` in Waldur, which the consumer reads, and a key hash there is
+# what the proxy addresses the key by.
+# ``/key/<hash>/regenerate`` is masked but ``/key/generate`` is not: a key's segment is
+# one with more path after it.
+_OBJECT_SEGMENT = re.compile(r"^(/key)/[^/]+(?=/)|^(/api/v1/users|/api/v1/groups/id)/[^/]+(?=/|$)")
+
+
+def public_path(path: str) -> str:
+    """``path`` with every object id masked, as it may appear in an error message."""
+    return _OBJECT_SEGMENT.sub(lambda match: f"{match.group(1) or match.group(2)}/{{id}}", path)
+
+
+def http_error(service: str, path: str, exc: httpx.HTTPError) -> str:
+    """A fixed error message for a failed call, with what it answered logged instead.
+
+    The body is not repeated in the message: it lands in the key's ``error_message``,
+    which the consumer reads, and a LiteLLM error can echo part of the credential that
+    was presented and its hash, internal paths, database errors, or another tenant's
+    alias ("alias already exists"). The operator still has it, in the agent's log.
+    """
+    shown = public_path(path)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        logger.warning("%s %s answered %s: %s", service, shown, status, exc.response.text)
+        return f"{service} {shown} failed with HTTP {status}"
+    # httpx's text for a transport error can carry the request URL, hash and all.
+    logger.warning("%s %s request error: %s", service, shown, exc)
+    return f"{service} {shown} request error ({type(exc).__name__})"
+
 
 # Keys the plugin writes into a LiteLLM user's ``metadata``. The proxy has no field of
 # its own for "who does this belong to", and a user_id here is an email address, which
@@ -193,15 +226,11 @@ class LiteLLMClient:
             return response.json()
         except LiteLLMBackendError:
             raise
-        except httpx.HTTPStatusError as exc:
-            msg = f"LiteLLM {path} failed: {exc.response.status_code} {exc.response.text}"
-            raise LiteLLMBackendError(msg) from exc
         except httpx.HTTPError as exc:
-            msg = f"LiteLLM {path} request error: {exc}"
-            raise LiteLLMBackendError(msg) from exc
+            raise LiteLLMBackendError(http_error("LiteLLM", path, exc)) from exc
         except ValueError as exc:
             # response.json() raises ValueError on a non-JSON body behind a 2xx.
-            msg = f"LiteLLM {path} returned invalid JSON: {exc}"
+            msg = f"LiteLLM {public_path(path)} returned invalid JSON: {exc}"
             raise LiteLLMBackendError(msg) from exc
 
     @staticmethod
@@ -241,7 +270,7 @@ class LiteLLMClient:
         except Exception:  # pragma: no cover - httpx keeps the body in memory
             return
         if "enterprise" in body.lower():
-            msg = f"LiteLLM {path} is gated behind an enterprise licence"
+            msg = f"LiteLLM {public_path(path)} is gated behind an enterprise licence"
             raise LiteLLMEnterpriseFeatureError(msg)
 
     # --- health -----------------------------------------------------------------

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
 import uuid
 from types import SimpleNamespace
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import pytest
 from waldur_site_agent_litellm import reporting
@@ -824,3 +826,22 @@ def test_unsplit_usage_with_no_key_breakdown_to_tell_from_is_not_billed() -> Non
     ]
 
     assert backend.get_usage_report_for_period([RID], 2026, 8) == {}
+
+
+def test_the_month_report_is_the_month_the_processor_bills_in() -> None:
+    # 23:30 UTC on 31 August is already 1 September in Tallinn; the processor files the
+    # report under September, so September is what has to be read.
+    backend = _make_backend()
+    backend.timezone = "Europe/Tallinn"
+    backend.usage_client.get_usage_rows.return_value = []
+    tallinn = datetime.datetime(2026, 8, 31, 23, 30, tzinfo=datetime.timezone.utc).astimezone(
+        ZoneInfo("Europe/Tallinn")
+    )
+
+    with mock.patch.object(
+        reporting.backend_utils, "get_current_time_in_timezone", return_value=tallinn
+    ) as now:
+        backend._get_usage_report([RID])
+
+    now.assert_called_once_with("Europe/Tallinn")
+    backend.usage_client.get_usage_rows.assert_called_once_with("2026-09-01", "2026-09-30")

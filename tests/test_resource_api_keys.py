@@ -13,6 +13,7 @@ from unittest import mock
 import httpx
 import stomp.utils
 from waldur_api_client import AuthenticatedClient, errors
+from waldur_api_client.types import UNSET
 
 from tests.fixtures import api_key_row
 from waldur_site_agent.backend.exceptions import BackendError
@@ -200,6 +201,23 @@ class TestCreate(unittest.TestCase):
         self.assertEqual((body.client_id, body.api_key), ("res-1-3", "sk-3"))
         self.assertEqual(mock_set_key.sync.call_args.kwargs["uuid"], "key-uuid")
         mock_erred.assert_not_called()
+
+    def test_refuses_a_backend_id_that_is_not_its_resources(
+        self, mock_list, mock_set_key, mock_erred, mock_retrieve
+    ):
+        mock_list.return_value = []
+        mock_retrieve.sync.return_value = SimpleNamespace(
+            paused=False, downscaled=False, limits=None, backend_id="other-resource"
+        )
+        backend = self._backend()
+
+        resource_api_keys.execute_api_key_command(
+            mock.sentinel.client, backend, _command("create", client_id="")
+        )
+
+        backend.mint_resource_key.assert_not_called()
+        mock_set_key.sync.assert_not_called()
+        self.assertIn("other-resource", mock_erred.call_args.args[2])
 
     def test_hands_the_backend_the_resources_limits(
         self, mock_list, mock_set_key, mock_erred, mock_retrieve
@@ -434,8 +452,37 @@ class TestCreate(unittest.TestCase):
         mock_erred.assert_called_once()
 
 
+def _waldur_row(**fields: object) -> SimpleNamespace:
+    """A key as Waldur's listing gives it, for the STOMP handler's lookup."""
+    row = {
+        "uuid": "key-uuid",
+        "resource_uuid": "res-uuid",
+        "resource_backend_id": "res-1",
+        "client_id": "res-1-1",
+        "pending_action": "pause",
+        "limits": None,
+        "allowed_models": None,
+        **fields,
+    }
+    limits = row.pop("limits")
+    return SimpleNamespace(
+        **{name: value for name, value in row.items() if name != "pending_action"},
+        pending_action=SimpleNamespace(value=row["pending_action"]),
+        limits=SimpleNamespace(additional_properties=limits) if limits is not None else None,
+        effective_models=UNSET,
+        spending_limits=UNSET,
+        additional_properties={},
+    )
+
+
 class TestApiKeyCommandHandler(unittest.TestCase):
-    """The STOMP handler dispatches on the payload's action."""
+    """The STOMP handler dispatches on the payload's action, as Waldur holds it."""
+
+    def setUp(self) -> None:
+        patcher = mock.patch(f"{KEYS}.marketplace_resource_api_keys_list.sync_all")
+        self.listing = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.listing.return_value = [_waldur_row()]
 
     @staticmethod
     def _frame(**body: object) -> mock.Mock:
@@ -470,14 +517,20 @@ class TestApiKeyCommandHandler(unittest.TestCase):
     ):
         backend = _backend()
         mock_get_backend.return_value = (backend, "1.0")
+        self.listing.return_value = [
+            _waldur_row(
+                pending_action="create", client_id="", limits={"input_tokens": 3}, allowed_models=[]
+            )
+        ]
         with mock.patch(f"{KEYS}.execute_api_key_command") as mock_execute:
             on_resource_api_key_command_stomp(
-                self._frame(
-                    action="create", client_id="", limits={"input_tokens": 3}, allowed_models=[]
-                ),
+                # The payload's own settings are not what is applied: Waldur's are.
+                self._frame(action="create", client_id="", limits={"input_tokens": 999}),
                 self._offering(),
                 "ua",
             )
+        self.assertEqual(self.listing.call_args.kwargs["offering_uuid"], "off-uuid")
+        self.assertEqual(self.listing.call_args.kwargs["resource_uuid"], "res-uuid")
         command = mock_execute.call_args.args[2]
         self.assertEqual(
             command,
@@ -507,6 +560,76 @@ class TestApiKeyCommandHandler(unittest.TestCase):
         self.assertEqual(
             _acknowledged(mock_post, client=mock_get_client.return_value), ["set_paused"]
         )
+
+    @mock.patch(f"{KEYS}._acknowledge")
+    @mock.patch(f"{HANDLERS}.common_utils.get_client_for_offering")
+    @mock.patch(f"{HANDLERS}.common_utils.get_backend_for_offering")
+    def test_the_payloads_ids_are_replaced_by_waldurs(
+        self, mock_get_backend, mock_get_client, mock_post
+    ):
+        backend = _backend()
+        mock_get_backend.return_value = (backend, "1.0")
+
+        # A payload naming another resource's key slot acts on the key Waldur holds.
+        on_resource_api_key_command_stomp(
+            self._frame(client_id="victim-1", resource_backend_id="victim"),
+            self._offering(),
+            "ua",
+        )
+
+        backend.pause_resource_key.assert_called_once_with("res-1-1", "res-1")
+
+    @mock.patch(f"{KEYS}._set_erred")
+    @mock.patch(f"{KEYS}._acknowledge")
+    @mock.patch(f"{HANDLERS}.common_utils.get_client_for_offering")
+    @mock.patch(f"{HANDLERS}.common_utils.get_backend_for_offering")
+    def test_a_key_outside_the_agents_offering_is_left_alone(
+        self, mock_get_backend, mock_get_client, mock_post, mock_erred
+    ):
+        backend = _backend()
+        mock_get_backend.return_value = (backend, "1.0")
+        # The listing is scoped to this offering's keys of the resource.
+        self.listing.return_value = [_waldur_row(uuid="another-key")]
+
+        on_resource_api_key_command_stomp(self._frame(), self._offering(), "ua")
+
+        backend.pause_resource_key.assert_not_called()
+        mock_post.assert_not_called()
+        mock_erred.assert_not_called()
+
+    @mock.patch(f"{KEYS}._set_erred")
+    @mock.patch(f"{KEYS}._acknowledge")
+    @mock.patch(f"{HANDLERS}.common_utils.get_client_for_offering")
+    @mock.patch(f"{HANDLERS}.common_utils.get_backend_for_offering")
+    def test_an_action_the_key_does_not_wait_on_is_not_carried_out(
+        self, mock_get_backend, mock_get_client, mock_post, mock_erred
+    ):
+        backend = _backend()
+        mock_get_backend.return_value = (backend, "1.0")
+        # The sweep already carried the delete out, or Waldur never queued one.
+        self.listing.return_value = [_waldur_row(pending_action="")]
+
+        on_resource_api_key_command_stomp(self._frame(action="delete"), self._offering(), "ua")
+
+        backend.delete_resource_key.assert_not_called()
+        mock_post.assert_not_called()
+        mock_erred.assert_not_called()
+
+    @mock.patch(f"{KEYS}._set_erred")
+    @mock.patch(f"{HANDLERS}.common_utils.get_client_for_offering")
+    @mock.patch(f"{HANDLERS}.common_utils.get_backend_for_offering")
+    def test_a_command_waldur_cannot_be_asked_about_is_left_pending(
+        self, mock_get_backend, mock_get_client, mock_erred
+    ):
+        backend = _backend()
+        mock_get_backend.return_value = (backend, "1.0")
+        self.listing.side_effect = httpx.ConnectError("waldur is down")
+
+        on_resource_api_key_command_stomp(self._frame(), self._offering(), "ua")
+
+        backend.pause_resource_key.assert_not_called()
+        # Not erred: the sweep replays it once Waldur answers.
+        mock_erred.assert_not_called()
 
     @mock.patch(f"{HANDLERS}.common_utils.get_client_for_offering")
     @mock.patch(f"{HANDLERS}.common_utils.get_backend_for_offering")

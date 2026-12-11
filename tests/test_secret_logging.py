@@ -113,3 +113,43 @@ def test_sentry_is_initialised_without_frame_locals(monkeypatch):
         Path(config_file_path).unlink()
 
     assert captured["include_local_variables"] is False
+
+
+def test_elastic_apm_never_collects_frame_locals(monkeypatch):
+    """The frames that rotate a key hold its plaintext, and APM collects locals by default.
+
+    If both the report and the erred report of a rotation fail, the sweep logs the
+    exception, and the APM logging handler sends it on with every frame's locals.
+    """
+    import elasticapm
+
+    captured = {}
+    monkeypatch.setattr(elasticapm, "Client", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(elasticapm, "instrument", lambda: None)
+
+    config_data = {
+        "offerings": [
+            {
+                "name": "Test Offering",
+                "waldur_api_url": "http://localhost:8081/api/",
+                "waldur_api_token": "test-token",
+                "waldur_offering_uuid": "12345678-1234-1234-1234-123456789abc",
+                "backend_type": "test-backend",
+                "backend_settings": {},
+                "backend_components": {},
+            }
+        ],
+        "elastic_apm_server_url": "http://apm.example.com:8200",
+        "timezone": "Europe/London",
+    }
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as handle:
+        yaml.dump(config_data, handle)
+        config_file_path = handle.name
+
+    try:
+        load_configuration(config_file_path, user_agent_suffix="sync")
+    finally:
+        Path(config_file_path).unlink()
+
+    assert captured["collect_local_variables"] == "off"

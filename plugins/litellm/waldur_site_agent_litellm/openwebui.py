@@ -28,7 +28,7 @@ import httpx
 from waldur_site_agent.backend.exceptions import BackendError
 
 from .chat_accounts import canonical_email
-from .client import timeout_setting, verify_ssl_setting
+from .client import http_error, public_path, timeout_setting, verify_ssl_setting
 
 logger = logging.getLogger(__name__)
 
@@ -99,14 +99,10 @@ class OpenWebUIClient:
                 return None
             response.raise_for_status()
             return response.json()
-        except httpx.HTTPStatusError as exc:
-            msg = f"Open WebUI {path} failed: {exc.response.status_code} {exc.response.text}"
-            raise OpenWebUIError(msg) from exc
         except httpx.HTTPError as exc:
-            msg = f"Open WebUI {path} request error: {exc}"
-            raise OpenWebUIError(msg) from exc
+            raise OpenWebUIError(http_error("Open WebUI", path, exc)) from exc
         except ValueError as exc:
-            msg = f"Open WebUI {path} returned invalid JSON: {exc}"
+            msg = f"Open WebUI {public_path(path)} returned invalid JSON: {exc}"
             raise OpenWebUIError(msg) from exc
 
     def ping(self) -> bool:

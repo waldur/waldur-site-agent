@@ -636,7 +636,8 @@ def on_resource_api_key_command_stomp(
     """Handle a command about one resource API key.
 
     The payload's ``action`` names the command — create, rotate, pause, resume,
-    update or delete. The agent carries it out on the backend, then acknowledges it
+    update or delete. The agent reads the key from Waldur, carries the command out on
+    the backend with Waldur's fields rather than the payload's, then acknowledges it
     through the provider endpoint that answers it; see ``resource_api_keys``.
     """
     try:
@@ -656,10 +657,12 @@ def on_resource_api_key_command_stomp(
             return
 
         waldur_rest_client = common_utils.get_client_for_offering(offering, user_agent)
-        resource_api_keys.execute_api_key_command(
+        # The payload names the key; what is done to it is read from Waldur.
+        resource_api_keys.execute_api_key_message(
             waldur_rest_client,
             backend,
             command,
+            offering.waldur_offering_uuid,
             expose_backend_error_details=expose_backend_error_details,
         )
 

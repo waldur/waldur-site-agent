@@ -322,6 +322,13 @@ def _create(
         # Waldur did not answer and nothing is applied yet: try again later.
         raise _NotYet(str(exc)) from exc
     resource = _read_resource(waldur_rest_client, command)
+    backend_id = _value(getattr(resource, "backend_id", None))
+    if isinstance(backend_id, str) and backend_id and backend_id != command.resource_backend_id:
+        msg = (
+            f"API key {command.api_key_uuid} names backend id "
+            f"{command.resource_backend_id!r}, but its resource has {backend_id!r}"
+        )
+        raise ValueError(msg)
     _apply_resource_pause(backend, resource, command.resource_backend_id)
     key = backend.mint_resource_key(
         command.resource_backend_id,
@@ -613,6 +620,103 @@ def execute_api_key_command(
         )
         error_message, _ = utils.format_waldur_error_details(exc, expose_backend_error_details)
         _set_erred(waldur_rest_client, command.api_key_uuid, error_message)
+
+
+def _command_from_waldur(
+    waldur_rest_client: AuthenticatedClient, command: ApiKeyCommand, offering_uuid: str
+) -> ApiKeyCommand | None:
+    """The command as Waldur holds it, or None when Waldur holds no such command.
+
+    A STOMP payload is not taken at its word: the key is looked up among the agent's
+    own offering's keys of the payload's resource, and every field the backend acts
+    on -- client_id, the resource's backend id, limits, models -- comes from Waldur's
+    row, as for a command the sweep finds. The payload's action stands only when it is
+    the one the key waits on; anything else is a late message for a command already
+    carried out, or one Waldur never queued. Raises ``_NotYet`` when Waldur does not
+    answer, so the sweep replays the command later.
+    """
+    try:
+        rows = marketplace_resource_api_keys_list.sync_all(
+            client=waldur_rest_client,
+            offering_uuid=offering_uuid,  # type: ignore[arg-type]
+            resource_uuid=command.resource_uuid,  # type: ignore[arg-type]
+            state=ALL_STATES,
+        )
+    except (httpx.TransportError, errors.UnexpectedStatus) as exc:
+        if isinstance(exc, errors.UnexpectedStatus) and exc.status_code < HTTP_SERVER_ERROR:
+            raise
+        raise _NotYet(str(exc)) from exc
+    wanted = _uuid_hex(command.api_key_uuid)
+    row = next((row for row in rows if _uuid_hex(row.uuid) == wanted), None)
+    if row is None:
+        logger.error(
+            "API key %s is not a key of resource %s in this agent's offering; not acting "
+            "on its %s command",
+            command.api_key_uuid,
+            command.resource_uuid,
+            command.action,
+        )
+        return None
+    pending = str(row.pending_action.value or "")
+    if pending != command.action:
+        logger.warning(
+            "API key %s waits on %r, not on the %s command the message names; not acting on it",
+            command.api_key_uuid,
+            pending or "nothing",
+            command.action,
+        )
+        return None
+    verified = ApiKeyCommand.from_listing(row, command.action)
+    if (verified.client_id, verified.resource_backend_id) != (
+        command.client_id or verified.client_id,
+        command.resource_backend_id,
+    ):
+        logger.warning(
+            "The %s message for API key %s names %s/%s; acting on Waldur's %s/%s",
+            command.action,
+            command.api_key_uuid,
+            command.resource_backend_id,
+            command.client_id or "-",
+            verified.resource_backend_id,
+            verified.client_id or "-",
+        )
+    return verified
+
+
+def execute_api_key_message(
+    waldur_rest_client: AuthenticatedClient,
+    backend,  # noqa: ANN001
+    command: ApiKeyCommand,
+    offering_uuid: str,
+    expose_backend_error_details: bool = True,
+) -> None:
+    """Carry out a command that arrived over STOMP, as Waldur holds it.
+
+    The message only says which key to look at (``_command_from_waldur``). Forging
+    one needs the agent's own RabbitMQ credentials, so this is defence in depth.
+    """
+    if command.action not in ACTIONS:
+        # Refused without asking Waldur, as ``execute_api_key_command`` would.
+        execute_api_key_command(waldur_rest_client, backend, command)
+        return
+    try:
+        verified = _command_from_waldur(waldur_rest_client, command, offering_uuid)
+    except _NotYet as exc:
+        logger.warning(
+            "Could not read API key %s from Waldur, leaving its %s command pending: %s",
+            command.api_key_uuid,
+            command.action,
+            exc,
+        )
+        return
+    if verified is None:
+        return
+    execute_api_key_command(
+        waldur_rest_client,
+        backend,
+        verified,
+        expose_backend_error_details=expose_backend_error_details,
+    )
 
 
 def find_pending_api_key_commands(
