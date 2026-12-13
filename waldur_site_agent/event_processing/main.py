@@ -8,6 +8,7 @@ from waldur_site_agent.common import (
     WALDUR_SITE_AGENT_RECONCILIATION_PERIOD_MINUTES,
     WALDUR_SITE_AGENT_RESOURCE_STATUS_RECONCILIATION_MINUTES,
     WALDUR_SITE_AGENT_STOMP_UNHEALTHY_AFTER_MINUTES,
+    configuration_check,
 )
 from waldur_site_agent.common import (
     structures as common_structures,
@@ -100,6 +101,7 @@ def _run_without_username_reconciliation(
     last_health_check = 0.0
     last_reconciliation = 0.0
     last_status_reconciliation: float | None = None
+    check = configuration_check.ConfigurationCheck(configuration)
 
     while True:
         now = time.time()
@@ -133,6 +135,7 @@ def _run_without_username_reconciliation(
         last_status_reconciliation = _maybe_reconcile_resource_statuses(
             configuration, now, last_status_reconciliation
         )
+        check.tick(now)
 
         time.sleep(TICK_INTERVAL)
 
@@ -145,6 +148,7 @@ def _run_with_reconciliation(
     last_health_check = 0.0
     last_reconciliation = 0.0
     last_status_reconciliation: float | None = None
+    check = configuration_check.ConfigurationCheck(configuration)
 
     while True:
         now = time.time()
@@ -181,5 +185,6 @@ def _run_with_reconciliation(
         last_status_reconciliation = _maybe_reconcile_resource_statuses(
             configuration, now, last_status_reconciliation
         )
+        check.tick(now)
 
         time.sleep(TICK_INTERVAL)

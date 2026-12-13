@@ -46,6 +46,12 @@ WALDUR_SITE_AGENT_STOMP_HANDLER_STUCK_AFTER_MINUTES = float(
 WALDUR_SITE_AGENT_RESOURCE_STATUS_RECONCILIATION_MINUTES = float(
     os.environ.get("WALDUR_SITE_AGENT_RESOURCE_STATUS_RECONCILIATION_MINUTES", "60")
 )
+# How often an agent that takes its configuration from Waldur checks whether Waldur
+# now serves another version than it loaded, and warns that a restart is needed.
+# It never reloads. 0 disables the check.
+WALDUR_SITE_AGENT_CONFIGURATION_CHECK_PERIOD_MINUTES = float(
+    os.environ.get("WALDUR_SITE_AGENT_CONFIGURATION_CHECK_PERIOD_MINUTES", "10")
+)
 
 # Waldur personal access tokens start with this prefix and are accepted only as
 # ``Authorization: Bearer``; a user's API token is sent as ``Token``.

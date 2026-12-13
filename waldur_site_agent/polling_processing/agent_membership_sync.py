@@ -6,6 +6,7 @@ from waldur_site_agent.backend import logger
 from waldur_site_agent.common import (
     WALDUR_SITE_AGENT_MEMBERSHIP_SYNC_PERIOD_MINUTES,
     agent_identity_management,
+    configuration_check,
 )
 from waldur_site_agent.common import processors as common_processors
 from waldur_site_agent.common import structures as common_structures
@@ -75,6 +76,7 @@ def _process_offerings(configuration: common_structures.WaldurAgentConfiguration
 def start(configuration: common_structures.WaldurAgentConfiguration) -> None:
     """Starts the tick-based main loop for offering processing."""
     last_sync = 0.0
+    check = configuration_check.ConfigurationCheck(configuration)
     common_utils.setup_log_shippers(configuration)
     try:
         while True:
@@ -83,6 +85,8 @@ def start(configuration: common_structures.WaldurAgentConfiguration) -> None:
             if now - last_sync >= SYNC_INTERVAL:
                 _process_offerings(configuration)
                 last_sync = time.time()
+
+            check.tick(now)
 
             touch_heartbeat()
             time.sleep(TICK_INTERVAL)
