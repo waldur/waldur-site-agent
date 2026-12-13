@@ -519,6 +519,18 @@ usage either, and the service manager restarts it.
 **Changes apply on restart.** The configuration is read once per process, as the file is. After
 changing the agent configuration in Waldur, restart the agent processes of the offering.
 
+**Restart-needed warning.** Each agent process reports the version it loaded to Waldur and checks
+again every `WALDUR_SITE_AGENT_CONFIGURATION_CHECK_PERIOD_MINUTES` (default 10), through
+`POST marketplace-site-agent-identities/<uuid>/report_configuration/`. Waldur records the version
+per agent process, so the offering's Integration page can show which agents are behind. When
+Waldur serves another version, the agent logs one warning per check that names the offering, both
+versions and what changed. Roles are named with their backends (`role reporting_backend (slurm ->
+cscs-dwdi-compute)`), settings, backend settings and policy keys by key only, and components with
+the fields that changed. A value is never logged. The agent keeps running what it loaded and the
+warning stops once it is restarted. Against a Waldur without the endpoint the agent logs one info
+message and stops checking that offering. The agent's own token is enough
+(**OFFERING.MANAGE_AGENT**).
+
 **Drift warning for local offerings.** When the agent starts, each offering with
 `configuration_source: local` is compared with what Waldur would serve for it, best effort. Every
 difference is logged as one warning naming the offering and what differs: per component
@@ -1111,7 +1123,7 @@ backend_components:
 
 These are read from the environment, not from the configuration file. All are optional.
 
-<!-- pyml disable-num-lines 11 line-length -->
+<!-- pyml disable-num-lines 12 line-length -->
 | Variable | Default | Used by | Meaning |
 | -------- | ------- | ------- | ------- |
 | `WALDUR_SITE_AGENT_ORDER_PROCESS_PERIOD_MINUTES` | `5` | `order_process` | Minutes between order-processing cycles. Accepts a fraction (`0.5`). |
@@ -1121,6 +1133,7 @@ These are read from the environment, not from the configuration file. All are op
 | `WALDUR_SITE_AGENT_STOMP_UNHEALTHY_AFTER_MINUTES` | `15` | `event_process` | How long a STOMP consumer may stay down before the agent stops touching its liveness heartbeat (see [Architecture](architecture.md#stomp-connection-watchdog-and-liveness)). Accepts a fraction. |
 | `WALDUR_SITE_AGENT_STOMP_HANDLER_STUCK_AFTER_MINUTES` | `30` | `event_process` | A message handler running longer than this counts as a stuck queue and, past the STOMP unhealthy threshold, withholds the liveness heartbeat (see [Architecture](architecture.md#message-handling-and-acknowledgement)). Accepts a fraction. |
 | `WALDUR_SITE_AGENT_RESOURCE_STATUS_RECONCILIATION_MINUTES` | `60` | `event_process` | Minutes between passes that re-apply every resource's paused/downscaled status (see [Architecture](architecture.md#resource-status-reconciliation)). `0` disables it. Accepts a fraction. |
+| `WALDUR_SITE_AGENT_CONFIGURATION_CHECK_PERIOD_MINUTES` | `10` | all modes | Minutes between restart-needed checks of offerings with `configuration_source: waldur` (see [Configuration source](#configuration_source)). `0` disables it. Accepts a fraction. |
 | `WALDUR_SITE_AGENT_HEARTBEAT_PATH` | `/tmp/waldur-site-agent-heartbeat` | all modes, `waldur_site_healthz` | File the agent touches as its liveness heartbeat and the probe reads. Give each agent process sharing a `/tmp` its own path. |
 | `SENTRY_ENVIRONMENT` | — | Sentry SDK | Environment tag on Sentry events; read by the Sentry SDK itself when `sentry_dsn` is set. |
 
