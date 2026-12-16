@@ -247,8 +247,8 @@ class Offering(BaseModel):
         description=(
             "Carry out release changes of the offering's resources. Takes effect only "
             "with an order-processing backend that supports them; the agent then "
-            "reports the release_changes capability to Waldur, which lets the "
-            "offering publish releases."
+            "reports the release_changes capability to Waldur, which lets "
+            "customers move resources between releases."
         ),
     )
     verify_ssl: bool = Field(default=True, description="Verify SSL certificates")
