@@ -3,7 +3,7 @@
 In Waldur a resource's release is the reserved option ``release_version``. A create
 order names it in its attributes; a release change is an update order whose
 ``new_options`` hold only ``{"release_version": <target>}``. Waldur lets a site-agent
-offering publish releases only while its agents report the ``release_changes``
+offering's resources change release only while its agents report the ``release_changes``
 capability, and the agent must never complete a release order it did not carry out.
 """
 
@@ -273,6 +273,13 @@ def make_resource(options):
     return resource
 
 
+def use_real_release_checks(processor, backend_class):
+    """Run the processor's own checks, with release_changes_enabled off."""
+    real = bare(OfferingOrderProcessor, make_offering(), backend_of(backend_class))
+    processor.carries_out_release_changes.side_effect = real.carries_out_release_changes
+    processor.backend_supports_releases.side_effect = real.backend_supports_releases
+
+
 class TestCreateOnRelease:
     @pytest.mark.parametrize(("options", "expected"), [
         ({"release_version": "v1.1.0", "size": 3}, "v1.1.0"),
@@ -283,9 +290,10 @@ class TestCreateOnRelease:
     def test_reads_the_release_from_the_resource_options(self, options, expected):
         assert _resource_release(make_resource(options)) == expected
 
-    def test_an_agent_without_release_support_fails_the_order_before_creating(self):
+    def test_a_supporting_backend_with_the_setting_off_fails_the_order_before_creating(self):
         """Also a restore of a resource moved to a release since its order was placed."""
-        processor = make_processor(carries_out=False)
+        processor = make_processor()
+        use_real_release_checks(processor, ReleasesBackend)
 
         with mock.patch(RETRIEVE, return_value=make_resource({"release_version": "v1.1.0"})), \
                 pytest.raises(BackendError, match="release v1.1.0"):
@@ -293,6 +301,45 @@ class TestCreateOnRelease:
 
         processor._create_resource.assert_not_called()
         processor.resource_backend.create_resource_with_id.assert_not_called()
+
+    def test_a_backend_without_release_support_creates_with_a_warning(self, caplog):
+        """The provider installs the release; Waldur warned them when they turned releases on."""
+        processor = make_processor()
+        use_real_release_checks(processor, PlainBackend)
+        processor._create_resource.return_value = mock.Mock(pending_order_id="", backend_id="b-1")
+        resource = make_resource({"release_version": "v1.1.0"})
+
+        with mock.patch(RETRIEVE, return_value=resource), caplog.at_level("WARNING"):
+            assert OfferingOrderProcessor._process_create_order(processor, make_create_order()) is True
+
+        processor._create_resource.assert_called_once()
+        assert "runs release v1.1.0" in caplog.text
+
+    def test_a_restored_resource_is_created_again_with_a_warning(self, caplog):
+        processor = make_processor()
+        use_real_release_checks(processor, PlainBackend)
+        processor.resource_backend.pull_resource.return_value = None
+        resource = make_resource({"release_version": "v1.1.0"})
+        resource.backend_id = "b-1"
+
+        with mock.patch(RETRIEVE, return_value=resource), caplog.at_level("WARNING"):
+            assert OfferingOrderProcessor._process_create_order(processor, make_create_order()) is True
+
+        processor.resource_backend.create_resource_with_id.assert_called_once()
+        assert "runs release v1.1.0" in caplog.text
+
+    def test_an_existing_resource_completes_without_a_warning(self, caplog):
+        """The order is processed again: the provider may have installed the release by now."""
+        processor = make_processor(carries_out=False)
+        processor.backend_supports_releases.return_value = False
+        resource = make_resource({"release_version": "v1.1.0"})
+        resource.backend_id = "b-1"
+
+        with mock.patch(RETRIEVE, return_value=resource), caplog.at_level("WARNING"):
+            assert OfferingOrderProcessor._process_create_order(processor, make_create_order()) is True
+
+        processor._create_resource.assert_not_called()
+        assert "runs release" not in caplog.text
 
     def test_a_supporting_backend_creates_the_resource(self):
         processor = make_processor()

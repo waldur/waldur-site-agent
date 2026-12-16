@@ -702,10 +702,16 @@ Set the flag on the class: the agent reads it without building the backend.
 The flag alone changes nothing: the provider also sets
 `release_changes_enabled: true` on the offering. Only then does the agent
 report the `release_changes` capability to Waldur, which lets the offering
-publish releases. A release order that reaches an agent without both, or a
-release change the backend does not act on (`update_resource_options`
-returns `False`), errs instead of completing, because Waldur would otherwise
-record a release the resource does not run.
+take release changes. A release change that reaches an agent without both, or
+one the backend does not act on (`update_resource_options` returns `False`),
+errs instead of completing, because Waldur would otherwise record a release the
+resource does not run.
+
+An offering may publish releases even if its backend does not support them;
+Waldur then warns the provider. A create or restore order that names a release
+is carried out without installing it, and the agent logs a warning: the provider
+has to put the resource on the release. If the backend does support releases but
+`release_changes_enabled` is off, the order errs instead.
 
 ### Resource API keys
 

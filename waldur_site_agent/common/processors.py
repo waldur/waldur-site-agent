@@ -796,7 +796,7 @@ class OfferingBaseProcessor(abc.ABC):
     def capabilities(self) -> list[str]:
         """What this processor reports it can carry out for the offering.
 
-        Waldur lets an offering publish releases only while every processor
+        Waldur lets customers change releases only while every processor
         registered under the agent's order or event service reports
         release_changes, and an event service registers the membership
         processors too. So every processor reports what the agent does with
@@ -813,8 +813,13 @@ class OfferingBaseProcessor(abc.ABC):
         resource to another release. It does when the offering enables release
         changes and its order-processing backend supports them.
         """
-        if not self.offering.release_changes_enabled:
-            return False
+        return self.offering.release_changes_enabled and self.backend_supports_releases()
+
+    def backend_supports_releases(self) -> bool:
+        """Whether the offering's order-processing backend supports releases.
+
+        It may while release_changes_enabled is off.
+        """
         if self.BACKEND_TYPE_KEY == "order_processing_backend":
             backend_class: type[BaseBackend] | None = type(self.resource_backend)
         else:
@@ -1785,14 +1790,14 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         # since. A RESTORE order's attributes are the ones the resource was created
         # with, so they may name a release it has since left.
         release = _resource_release(waldur_resource)
-        if release and not self.carries_out_release_changes():
-            # The backend would create the resource on a release of its own
-            # choosing while Waldur records this one.
+        release_left_to_provider = bool(release) and not self.carries_out_release_changes()
+        if release_left_to_provider and self.backend_supports_releases():
+            # The backend could install the release, so leaving it to the
+            # provider would only hide the missing setting.
             msg = (
                 f"The site agent does not carry out releases for the offering "
-                f"{self.offering.name}: its order-processing backend does not support "
-                f"them or release_changes_enabled is off, so it cannot create the "
-                f"resource on release {release}."
+                f"{self.offering.name}: release_changes_enabled is off, so it "
+                f"cannot create the resource on release {release}."
             )
             raise BackendError(msg)
 
@@ -1828,6 +1833,18 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             # dangerous for non-idempotent ones (MUP allocations, OpenNebula
             # users). Membership sync will handle any user association gaps.
             return True
+
+        if release_left_to_provider:
+            # Waldur warns the provider that the agent does not install releases
+            # for this offering, and leaves installing them to the provider.
+            logger.warning(
+                "The order-processing backend of the offering %s does not report "
+                "support for releases. The provider has to make sure that the new "
+                "resource %s runs release %s.",
+                self.offering.name,
+                waldur_resource.name,
+                release,
+            )
 
         # Fetch user context for resource creation
         user_context = self._fetch_user_context_for_resource(order.marketplace_resource_uuid.hex)
