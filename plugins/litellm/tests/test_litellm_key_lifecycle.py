@@ -6,6 +6,7 @@ own pause, limits and model list through everything the resource goes through.
 
 from __future__ import annotations
 
+import uuid
 from unittest import mock
 
 import pytest
@@ -16,6 +17,7 @@ from waldur_site_agent_litellm.backend import (
     META_RESOURCE_LIMITS,
     META_RESOURCE_PAUSED,
     NO_MODELS,
+    META_KEY_RESOURCE,
     LiteLLMBackend,
 )
 from waldur_site_agent_litellm.client import LiteLLMBackendError, LiteLLMEnterpriseFeatureError
@@ -33,6 +35,8 @@ SETTINGS = {
     "models": ["gpt-4o", "gpt-4o-mini"],
 }
 RID = "abc123"
+# The resource the fixture keys were minted for (their ownership stamp).
+OWNER = uuid.UUID(int=1).hex
 
 
 def _make_backend(settings: dict | None = None) -> LiteLLMBackend:
@@ -52,8 +56,7 @@ def _key(
     **fields: object,
 ) -> dict:
     record = {"key_alias": alias, "token": token, "blocked": blocked, **fields}
-    if metadata is not None:
-        record["metadata"] = metadata
+    record["metadata"] = {META_KEY_RESOURCE: OWNER, **(metadata or {})}
     return record
 
 
@@ -150,7 +153,7 @@ def test_pause_blocks_the_key_and_records_why_in_one_write() -> None:
     # the next resource restore.
     assert _update_for(backend, "h1") == {
         "blocked": True,
-        "metadata": {META_KEY_LIMITS: {"rpm": 30}, META_KEY_PAUSED: True},
+        "metadata": {META_KEY_RESOURCE: OWNER, META_KEY_LIMITS: {"rpm": 30}, META_KEY_PAUSED: True},
     }
     # The sibling keeps serving.
     backend.litellm_client.block.assert_not_called()
@@ -175,7 +178,7 @@ def test_pausing_twice_writes_the_same_state() -> None:
 
     assert _update_for(backend, "h1") == {
         "blocked": True,
-        "metadata": {META_KEY_PAUSED: True},
+        "metadata": {META_KEY_RESOURCE: OWNER, META_KEY_PAUSED: True},
     }
 
 
@@ -319,8 +322,8 @@ def test_restoring_the_resource_leaves_a_self_paused_key_blocked() -> None:
 
     # Recorded as the older pause first, then lifted.
     assert [call.args for call in backend.litellm_client.update_key.call_args_list] == [
-        ("h2", {"metadata": {META_RESOURCE_PAUSED: True}}),
-        ("h2", {"blocked": False, "metadata": {META_RESOURCE_PAUSED: False}}),
+        ("h2", {"metadata": {META_KEY_RESOURCE: OWNER, META_RESOURCE_PAUSED: True}}),
+        ("h2", {"blocked": False, "metadata": {META_KEY_RESOURCE: OWNER, META_RESOURCE_PAUSED: False}}),
     ]
     backend.litellm_client.unblock.assert_not_called()
 
@@ -332,6 +335,7 @@ def test_resource_limits_are_stamped_without_losing_the_keys_own_pause() -> None
     backend.set_resource_limits(RID, {"token_cost": 50})
 
     assert _update_for(backend, "h1")["metadata"] == {
+        META_KEY_RESOURCE: OWNER,
         META_KEY_PAUSED: True,
         META_RESOURCE_LIMITS: {"token_cost": 50},
     }
@@ -357,6 +361,7 @@ def test_rotation_by_delete_and_mint_keeps_the_keys_models_and_metadata() -> Non
     assert kwargs["models"] == ["gpt-4o-mini"]
     assert kwargs["tpm_limit"] == 100
     assert kwargs["metadata"] == {
+        META_KEY_RESOURCE: OWNER,
         META_KEY_LIMITS: {"tpm": 100},
         META_KEY_PAUSED: False,
         META_RESOURCE_PAUSED: False,
@@ -376,7 +381,7 @@ def test_rotation_lifts_a_stale_own_pause_before_regenerating() -> None:
 
     assert _update_for(backend, "h1") == {
         "blocked": False,
-        "metadata": {META_KEY_PAUSED: False, META_RESOURCE_PAUSED: False},
+        "metadata": {META_KEY_RESOURCE: OWNER, META_KEY_PAUSED: False, META_RESOURCE_PAUSED: False},
     }
 
 
@@ -412,6 +417,7 @@ def test_rotation_in_place_applies_waldurs_settings() -> None:
     assert body["max_budget"] == 10
     assert body["blocked"] is False
     assert body["metadata"] == {
+        META_KEY_RESOURCE: OWNER,
         META_KEY_LIMITS: {"token_cost": 10},
         META_RESOURCE_LIMITS: {"token_cost": 50},
         META_KEY_MODELS: ["gpt-4o"],
@@ -453,6 +459,7 @@ def test_rotation_by_delete_and_mint_applies_waldurs_settings() -> None:
     assert kwargs["max_budget"] == 10
     assert kwargs["blocked"] is False
     assert kwargs["metadata"] == {
+        META_KEY_RESOURCE: OWNER,
         META_KEY_LIMITS: {"token_cost": 10},
         META_RESOURCE_LIMITS: {"token_cost": 50},
         META_KEY_MODELS: ["gpt-4o"],
@@ -711,6 +718,7 @@ def test_limits_are_written_onto_the_keys_metadata_as_it_is_now() -> None:
     backend.set_resource_limits(RID, {"token_cost": 50})
 
     assert _update_for(backend, "h1")["metadata"] == {
+        META_KEY_RESOURCE: OWNER,
         META_KEY_PAUSED: True,
         META_RESOURCE_LIMITS: {"token_cost": 50},
     }
@@ -744,6 +752,7 @@ def test_a_key_pause_is_written_onto_the_keys_metadata_as_it_is_now() -> None:
     backend.pause_resource_key(f"{RID}-1", RID)
 
     assert _update_for(backend, "h1")["metadata"] == {
+        META_KEY_RESOURCE: OWNER,
         META_RESOURCE_LIMITS: {"token_cost": 50},
         META_KEY_PAUSED: True,
     }
@@ -815,6 +824,7 @@ def test_a_lost_key_is_minted_back_with_its_own_models_and_limits() -> None:
     assert kwargs["max_budget"] == 10
     assert kwargs["blocked"] is False
     assert kwargs["metadata"] == {
+        META_KEY_RESOURCE: OWNER,
         META_KEY_LIMITS: {"token_cost": 10},
         META_RESOURCE_LIMITS: {"token_cost": 50},
         META_KEY_MODELS: ["gpt-4o"],
@@ -972,7 +982,11 @@ def test_a_key_pause_landing_inside_a_limits_write_is_kept() -> None:
     writes = [call.args[1] for call in backend.litellm_client.update_key.call_args_list]
     assert len(writes) == 2
     assert writes[1] == {
-        "metadata": {META_RESOURCE_LIMITS: {"token_cost": 50}, META_KEY_PAUSED: True}
+        "metadata": {
+            META_KEY_RESOURCE: OWNER,
+            META_RESOURCE_LIMITS: {"token_cost": 50},
+            META_KEY_PAUSED: True,
+        }
     }
 
 
@@ -989,7 +1003,11 @@ def test_a_key_pause_landing_after_a_limits_write_keeps_the_new_stamp() -> None:
 
     writes = [call.args[1] for call in backend.litellm_client.update_key.call_args_list]
     assert writes[-1] == {
-        "metadata": {META_KEY_PAUSED: True, META_RESOURCE_LIMITS: {"token_cost": 50}}
+        "metadata": {
+            META_KEY_RESOURCE: OWNER,
+            META_KEY_PAUSED: True,
+            META_RESOURCE_LIMITS: {"token_cost": 50},
+        }
     }
 
 
@@ -1240,7 +1258,7 @@ def test_a_key_minted_while_its_resource_was_paused_is_blocked() -> None:
     assert backend.litellm_client.generate_key.call_args.kwargs["blocked"] is False
     assert _update_for(backend, "h2") == {
         "blocked": True,
-        "metadata": {META_RESOURCE_PAUSED: True},
+        "metadata": {META_KEY_RESOURCE: OWNER, META_RESOURCE_PAUSED: True},
     }
 
 
@@ -1331,7 +1349,7 @@ def test_a_retried_rotation_lifts_the_block_a_failed_one_left() -> None:
 
     assert _update_for(backend, "h1") == {
         "blocked": False,
-        "metadata": {META_KEY_PAUSED: False, META_RESOURCE_PAUSED: False},
+        "metadata": {META_KEY_RESOURCE: OWNER, META_KEY_PAUSED: False, META_RESOURCE_PAUSED: False},
     }
 
 
@@ -1356,7 +1374,7 @@ def test_a_restore_records_a_serving_key_from_before_the_stamp() -> None:
     backend.restore_resource(RID)
 
     # So an operator's later block of it is not read as an older agent's pause.
-    assert _update_for(backend, "h1") == {"metadata": {META_RESOURCE_PAUSED: False}}
+    assert _update_for(backend, "h1") == {"metadata": {META_KEY_RESOURCE: OWNER, META_RESOURCE_PAUSED: False}}
 
 
 def test_an_integral_limit_string_stays_an_integer() -> None:
@@ -1426,7 +1444,7 @@ def test_generated_keys_are_blocked_when_the_resource_was_paused_meanwhile() -> 
     assert [key["client_id"] for key in keys] == [f"{RID}-2"]
     assert _update_for(backend, "h2") == {
         "blocked": True,
-        "metadata": {META_RESOURCE_PAUSED: True},
+        "metadata": {META_KEY_RESOURCE: OWNER, META_RESOURCE_PAUSED: True},
     }
 
 
@@ -1480,7 +1498,7 @@ def test_an_older_pause_stamped_only_in_part_is_still_lifted() -> None:
     backend.litellm_client.update_key.side_effect = flaky
     backend.pause_resource(RID)
     assert store["h1"]["metadata"][META_RESOURCE_PAUSED] is True
-    assert "metadata" not in store["h2"]
+    assert META_RESOURCE_PAUSED not in store["h2"]["metadata"]
 
     backend.pause_resource(RID)
     backend.restore_resource(RID)

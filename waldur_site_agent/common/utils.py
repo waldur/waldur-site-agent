@@ -2025,6 +2025,26 @@ def get_all_paginated(api_function, client, **kwargs) -> list:  # noqa: ANN001, 
     return all_items
 
 
+def bind_waldur_client(backend, waldur_rest_client: AuthenticatedClient) -> None:  # noqa: ANN001
+    """Hand a backend that asks for it (``wants_waldur_client``) the Waldur client."""
+    if getattr(backend, "wants_waldur_client", False) is True:
+        backend.bind_waldur_client(waldur_rest_client)
+
+
+def resource_uuid_kwargs(backend, resource: object) -> dict:  # noqa: ANN001
+    """``{"resource_uuid": ...}`` for a backend that takes it (``takes_resource_uuid``).
+
+    Empty for every other backend, which keeps the signature it was written against,
+    and when the resource carries no UUID.
+    """
+    if getattr(backend, "takes_resource_uuid", False) is not True:
+        return {}
+    value = getattr(resource, "uuid", None)
+    if not value:
+        return {}
+    return {"resource_uuid": str(getattr(value, "hex", value))}
+
+
 def provision_resource_api_keys(
     waldur_rest_client: AuthenticatedClient,
     resource_uuid: str,

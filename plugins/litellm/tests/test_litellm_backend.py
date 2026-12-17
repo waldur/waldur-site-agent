@@ -8,7 +8,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-from waldur_site_agent_litellm.backend import META_RESOURCE_PAUSED, LiteLLMBackend
+from waldur_site_agent_litellm.backend import (
+    META_KEY_RESOURCE,
+    META_RESOURCE_PAUSED,
+    LiteLLMBackend,
+)
 from waldur_site_agent_litellm.client import (
     LiteLLMBackendError,
     LiteLLMEnterpriseFeatureError,
@@ -24,8 +28,11 @@ SETTINGS = {
     "api_url": "https://litellm.example.com/",
     "api_token": "sk-master",
     "models": ["gpt-4o"],
+    "resource_backend_id_source": "slug",
 }
 RID = "abc123"
+# The resource the fixture keys were minted for (their ownership stamp).
+OWNER = uuid.UUID(int=1).hex
 
 
 class _FakeLimits:
@@ -47,7 +54,7 @@ def _make_resource(
     limits: dict | None = None, backend_id: str = ""
 ) -> SimpleNamespace:
     return SimpleNamespace(
-        uuid=uuid.uuid4(),
+        uuid=uuid.UUID(OWNER),
         name="Inference",
         slug="inference",
         backend_id=backend_id,
@@ -56,7 +63,8 @@ def _make_resource(
 
 
 def _key(alias: str, token: str, *, blocked: bool = False, **fields: object) -> dict:
-    return {"key_alias": alias, "token": token, "blocked": blocked, **fields}
+    metadata = {META_KEY_RESOURCE: OWNER, **fields.pop("metadata", {})}
+    return {"key_alias": alias, "token": token, "blocked": blocked, **fields, "metadata": metadata}
 
 
 def _serve(backend: LiteLLMBackend, *keys: dict) -> None:
@@ -328,7 +336,10 @@ def test_limits_are_reconciled_from_waldur_onto_the_keys() -> None:
             "rpm_limit": None,
             "budget_duration": "1mo",
             # Stamped so a key minted before the next cycle starts from them.
-            "metadata": {"waldur_resource_limits": {"token_cost": 50}},
+            "metadata": {
+                META_KEY_RESOURCE: OWNER,
+                "waldur_resource_limits": {"token_cost": 50},
+            },
         },
     )
 
@@ -756,7 +767,7 @@ def test_delete_raises_when_a_key_cannot_be_addressed() -> None:
     backend = _make_backend()
     backend.litellm_client.list_keys.return_value = [
         _key(f"{RID}-1", "h1"),
-        {"key_alias": f"{RID}-2", "blocked": False},
+        {"key_alias": f"{RID}-2", "blocked": False, "metadata": {META_KEY_RESOURCE: OWNER}},
     ]
 
     with pytest.raises(LiteLLMBackendError):
@@ -789,7 +800,10 @@ def test_limits_are_mirrored_onto_every_key_in_full() -> None:
         "tpm_limit": 900,
         "rpm_limit": 60,
         "budget_duration": "1mo",
-        "metadata": {"waldur_resource_limits": {"token_cost": 40, "tpm": 900, "rpm": 60}},
+        "metadata": {
+            META_KEY_RESOURCE: OWNER,
+            "waldur_resource_limits": {"token_cost": 40, "tpm": 900, "rpm": 60},
+        },
     }
     # Each key carries the resource's whole budget: the keys are alternatives for one
     # consumer, so splitting it would throttle a single-key consumer to half.
@@ -821,8 +835,20 @@ def test_usage_is_reported_by_the_other_backend() -> None:
 def test_a_rotated_key_keeps_the_resources_backstop() -> None:
     backend = _make_backend()
     backend.litellm_client.list_keys.return_value = [
-        {"key_alias": f"{RID}-1", "token": "hash1", "blocked": False, "max_budget": 30.0},
-        {"key_alias": f"{RID}-2", "token": "hash2", "blocked": False, "max_budget": 30.0},
+        {
+            "key_alias": f"{RID}-1",
+            "token": "hash1",
+            "blocked": False,
+            "max_budget": 30.0,
+            "metadata": {META_KEY_RESOURCE: OWNER},
+        },
+        {
+            "key_alias": f"{RID}-2",
+            "token": "hash2",
+            "blocked": False,
+            "max_budget": 30.0,
+            "metadata": {META_KEY_RESOURCE: OWNER},
+        },
     ]
     backend.litellm_client.regenerate_key.side_effect = LiteLLMEnterpriseFeatureError("gated")
     backend.litellm_client.generate_key.return_value = {"key": "sk-new", "token": "hash3"}
@@ -838,7 +864,13 @@ def test_a_rotated_key_keeps_the_resources_backstop() -> None:
 def test_a_replacement_for_a_vanished_key_is_capped_from_its_siblings() -> None:
     backend = _make_backend()
     backend.litellm_client.list_keys.return_value = [
-        {"key_alias": f"{RID}-2", "token": "hash2", "blocked": False, "max_budget": 30.0},
+        {
+            "key_alias": f"{RID}-2",
+            "token": "hash2",
+            "blocked": False,
+            "max_budget": 30.0,
+            "metadata": {META_KEY_RESOURCE: OWNER},
+        },
     ]
     backend.litellm_client.generate_key.return_value = {"key": "sk-new", "token": "hash9"}
 

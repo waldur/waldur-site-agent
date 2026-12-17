@@ -200,6 +200,26 @@ class BaseBackend(ABC):
     # ``limits`` every Waldur sends.
     supports_spending_limit_periods: bool = False
 
+    # Whether the backend's mint_resource_key, pause_resource, downscale_resource,
+    # restore_resource and set_resource_limits also take ``resource_uuid``, the Waldur
+    # resource the call is for. A backend whose names are chosen by whoever orders the
+    # resource records it on what it creates, to tell its own from others in the same
+    # namespace; the backend id alone cannot.
+    takes_resource_uuid: bool = False
+
+    # Whether a new resource's backend id must be unique in Waldur's history for the
+    # offering. The order processor then checks it as if the offering had set
+    # ``check_backend_id_uniqueness``, for a backend whose resources would otherwise
+    # share state on the backend under one id.
+    requires_unique_backend_id: bool = False
+
+    # Whether the backend wants the Waldur client of the processor that drives it, for
+    # calls that carry the resource but not a client (``pull_resource``,
+    # ``delete_resource``) and need to read what Waldur holds for it. The processor
+    # hands it over once, through ``bind_waldur_client``.
+    wants_waldur_client: bool = False
+    waldur_rest_client: AuthenticatedClient | None = None
+
     # The longest interval one reporting pass may bill for a component listed by
     # accrued_usage_components. A longer gap, such as an agent outage, is billed only
     # this far: the level measured at its end may have been reached just before.
@@ -865,6 +885,10 @@ class BaseBackend(ABC):
         True outside a pull.
         """
         return _pull_include_usage()
+
+    def bind_waldur_client(self, waldur_rest_client: AuthenticatedClient) -> None:
+        """Keep the processor's Waldur client (``wants_waldur_client``)."""
+        self.waldur_rest_client = waldur_rest_client
 
     def pull_resource(
         self, waldur_resource: WaldurResource

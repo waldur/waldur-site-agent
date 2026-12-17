@@ -364,6 +364,7 @@ class OfferingBaseProcessor(abc.ABC):
 
         self.resource_backend.timezone = timezone
         self.resource_backend.waldur_rest_client = waldur_rest_client
+        self._bind_backend_client()
 
         if self.resource_backend.backend_type == BackendType.UNKNOWN.value:
             raise backend_exceptions.BackendError(
@@ -615,6 +616,20 @@ class OfferingBaseProcessor(abc.ABC):
         self._known_offering_usernames_cache = None
         self._known_offering_usernames_fetch_failed = False
 
+    def _bind_backend_client(self) -> None:
+        """Hand the backend this processor's Waldur client, if it asks for one."""
+        utils.bind_waldur_client(self.resource_backend, self.waldur_rest_client)
+
+    def _backend_id_uniqueness_enabled(self) -> bool:
+        """Whether new backend ids are checked against Waldur's history.
+
+        On when the offering sets ``check_backend_id_uniqueness``, or when the backend
+        declares it needs it (``requires_unique_backend_id``).
+        """
+        if self.offering.backend_settings.get("check_backend_id_uniqueness", False):
+            return True
+        return getattr(self.resource_backend, "requires_unique_backend_id", False) is True
+
     def _check_backend_id_uniqueness(self, backend_id: str) -> bool:
         """Check if backend_id is unique across offering history.
 
@@ -629,7 +644,7 @@ class OfferingBaseProcessor(abc.ABC):
         Returns:
             True if the backend_id is unique, False if already used
         """
-        if not self.offering.backend_settings.get("check_backend_id_uniqueness", False):
+        if not self._backend_id_uniqueness_enabled():
             return True  # Skip check if not enabled
 
         try:
@@ -690,9 +705,7 @@ class OfferingBaseProcessor(abc.ABC):
         )
 
         # Use configurable retries if uniqueness checking is enabled or project_slug naming is used
-        uniqueness_check_enabled = self.offering.backend_settings.get(
-            "check_backend_id_uniqueness", False
-        )
+        uniqueness_check_enabled = self._backend_id_uniqueness_enabled()
         configured_retries = self.offering.backend_settings.get("backend_id_max_retries", 50)
         max_retries = configured_retries if (use_project_slug or uniqueness_check_enabled) else 1
 
@@ -704,6 +717,13 @@ class OfferingBaseProcessor(abc.ABC):
 
             # Check backend_id uniqueness if enabled
             if not self._check_backend_id_uniqueness(resource_backend_id):
+                if not use_project_slug and resource_base_id == waldur_resource.slug:
+                    # The next attempt would derive the same id from the same slug.
+                    raise backend_exceptions.BackendError(
+                        f"Unable to create resource: its name gives backend id "
+                        f"{resource_backend_id}, which a resource of this offering "
+                        "already used. Order it under another name"
+                    )
                 logger.info(
                     "Backend ID %s is not unique, trying next iteration", resource_backend_id
                 )
@@ -2017,7 +2037,9 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             )
         else:
             pending_order_id = self.resource_backend.set_resource_limits(
-                waldur_resource_backend_id, new_limits
+                waldur_resource_backend_id,
+                new_limits,
+                **utils.resource_uuid_kwargs(self.resource_backend, waldur_resource),
             )
             if pending_order_id and self.resource_backend.supports_async_orders:
                 return self._submit_async_target_order(order, pending_order_id)
@@ -3776,16 +3798,21 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             waldur_resource.name,
             waldur_resource.backend_id,
         )
+        owner = utils.resource_uuid_kwargs(self.resource_backend, waldur_resource)
         if waldur_resource.paused:
             logger.info("Resource pausing is requested, processing it")
-            pausing_done = self.resource_backend.pause_resource(waldur_resource.backend_id)
+            pausing_done = self.resource_backend.pause_resource(
+                waldur_resource.backend_id, **owner
+            )
             if pausing_done:
                 logger.info("Pausing is successfully completed")
             else:
                 logger.warning("Pausing is not done")
         elif waldur_resource.downscaled:
             logger.info("Resource downscaling is requested, processing it")
-            downscaling_done = self.resource_backend.downscale_resource(waldur_resource.backend_id)
+            downscaling_done = self.resource_backend.downscale_resource(
+                waldur_resource.backend_id, **owner
+            )
             if downscaling_done:
                 logger.info("Downscaling is successfully completed")
             else:
@@ -3794,7 +3821,9 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             logger.info(
                 "The resource is not downscaled or paused, resetting the QoS to the default one"
             )
-            restoring_done = self.resource_backend.restore_resource(waldur_resource.backend_id)
+            restoring_done = self.resource_backend.restore_resource(
+                waldur_resource.backend_id, **owner
+            )
             if restoring_done:
                 logger.info("Restoring is successfully completed")
             else:

@@ -17,6 +17,7 @@ from waldur_site_agent_litellm.backend import (
     META_KEY_PAUSED,
     META_RESOURCE_LIMITS,
     NO_MODELS,
+    META_KEY_RESOURCE,
     LiteLLMBackend,
 )
 from waldur_site_agent_litellm.client import (
@@ -46,6 +47,8 @@ SETTINGS = {
 # A budget that resets on the 1st, the only kind the holder's chat is taken off.
 MONTHLY = {**SETTINGS, "budget_duration": "1mo"}
 RID = "abc123"
+# The resource the fixture keys were minted for (their ownership stamp).
+OWNER = uuid.UUID(int=1).hex
 ADA = "ada@example.com"
 BOB = "bob@example.com"
 GROUPS = {"gpt-4o": "g-4o", "gpt-4o-mini": "g-mini"}
@@ -92,7 +95,7 @@ def _account(email: str, role: str) -> dict:
 def _resource(*, managed: bool = True, paused: bool = False) -> SimpleNamespace:
     options = SimpleNamespace(enable_api_key_provisioning=True) if managed else None
     return SimpleNamespace(
-        uuid=uuid.uuid4(),
+        uuid=uuid.UUID(OWNER),
         name="Inference",
         backend_id=RID,
         offering_plugin_options=options,
@@ -117,8 +120,7 @@ def _key(alias: str, *, blocked: bool = False, models: list | None = None, **met
     record = {"key_alias": alias, "token": f"h-{alias}", "blocked": blocked}
     if models is not None:
         record["models"] = models
-    if meta:
-        record["metadata"] = dict(meta)
+    record["metadata"] = {META_KEY_RESOURCE: OWNER, **meta}
     return record
 
 

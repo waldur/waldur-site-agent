@@ -82,24 +82,70 @@ know about would revoke access behind its back.
 
 `resource_backend_id_source` picks what a new resource's `backend_id` is derived from:
 
-- **`slug`** (default): `allocation_prefix` + the resource slug, as the order processor derives
-  it for every plugin. The slug comes from a name the ordering user picks.
-- **`uuid`**: the resource UUID hex, e.g. `3f2c…9a1e-1`, `3f2c…9a1e-2`.
+- **`uuid`** (default): the resource UUID hex, e.g. `3f2c…9a1e-1`, `3f2c…9a1e-2`.
+- **`slug`**: `allocation_prefix` + the resource slug, as the order processor derives it for
+  every plugin. The slug comes from a name the ordering user picks.
 
-**Use `uuid` on any proxy that also holds keys Waldur did not create.** Key aliases live in the
-proxy's single global namespace, and the plugin claims every key matching
-`^<backend_id>-\d+$` as a slot of the resource. Under `slug`, a resource whose slug happens to
-be `rkd43-opencode` adopts a hand-made key `rkd43-opencode-2`: the key is metered against the
-Waldur project, has its budget rewritten, is blocked when the resource pauses and is deleted
-with it. Any user with order rights can pick the name, so this can be done on purpose. The slug's
-own dedupe suffix (`test-alloc-2`) is also indistinguishable from a slot number. Under `uuid`,
-no alias outside the agent's own has that shape.
+Key aliases live in the proxy's single global namespace. Under `slug`, any user with order
+rights can name a resource after the stem of a key the plugin did not make — `openwebui` for a
+hand-made `openwebui-1` — or two resources of one project can get the same `backend_id` under
+`account_name_generation_policy: project_slug` with `check_backend_id_uniqueness` off. Under
+`uuid`, no alias outside the agent's own has that shape.
 
-**Migrating.** Switching to `uuid` affects only resources provisioned afterwards. Existing
-resources keep the slug-based `backend_id` they were created with, including when they are
-restored, so their keys stay reachable and nothing needs rewriting on the proxy. To move an
-existing resource to a UUID alias, terminate it and order it again. To find the resources that
-are still slug-based, list the aliases that aren't `<32 hex>-<n>`.
+**Which keys are the resource's.** Every key the plugin mints carries the Waldur resource UUID
+in its metadata (`waldur_resource_uuid`). A key in the resource's slot pattern
+`^<backend_id>-\d+$` is the resource's only when it carries that stamp; pruning, limit
+reconciliation, pause, unblock and deletion touch nothing else. Keys minted before the stamp
+existed are recognised by the limit stamps the plugin has written since 1.0.8-rc.12
+(`waldur_resource_limits`, `waldur_key_limits`, `waldur_key_paused`); a key with none of these
+is someone else's until Waldur confirms it (see *Migrating*).
+A new slot still skips every alias in the pattern, since the proxy refuses a duplicate alias.
+
+**Backend ids are checked for uniqueness under `slug`.** The order processor checks a new
+`backend_id` against Waldur's history for the offering, as if `check_backend_id_uniqueness` were
+set, because a second resource under the same `backend_id` would otherwise pass the create
+refusal whenever the first had no keys yet. Reusing a terminated resource's `backend_id` is
+refused for the same reason. If Waldur cannot be asked, the check lets the create through, as
+that setting does. The check covers one offering (or the customer's offerings with
+`check_all_offerings`), not the proxy: two slug offerings sharing a proxy should use distinct
+`allocation_prefix` values. Where they do not, the existence check, pause, unblock and limit updates
+still reach only the keys stamped for the resource they are for, since the agent passes its UUID
+with them. Members are still found by `backend_id` alone, so a terminate in one such offering
+revokes the other resource's members too — another reason to keep the prefixes distinct.
+
+**A create over someone else's keys is refused.** When a new resource's slot pattern already
+holds keys not stamped with its UUID, provisioning fails with an error telling the orderer to
+pick another name, and the agent logs the colliding aliases. Nothing is pruned or adopted. Keys
+stamped with the resource's own UUID are the residue of an interrupted create and pass; the
+prune clears the ones Waldur does not hold, when Waldur lists any keys for the resource. A
+restore under the resource's existing `backend_id` also accepts its pre-stamp keys.
+
+**Migrating.** The default applies only to resources provisioned afterwards. Existing resources
+keep the slug-based `backend_id` they were created with, including when they are restored, so
+their keys stay reachable and nothing needs rewriting on the proxy. To keep `slug` for new
+resources, set it explicitly. To move an existing resource to a UUID alias, terminate it and
+order it again. To find the resources that are still slug-based, list the aliases that aren't
+`<32 hex>-<n>`.
+
+Keys minted before the stamp existed get it the first time the agent pulls the resource — on
+every membership pass, before a create or restore of a resource that already has a `backend_id`,
+and before a terminate. The agent asks Waldur which aliases it holds for the resource and stamps
+the unstamped keys among them. This is how keys from 1.0.7, which carry no metadata at all and
+so look exactly like hand-made ones, are told apart. A hand-made key that Waldur does not hold
+is never claimed, so it cannot make a restore look already provisioned. If Waldur cannot be
+asked during a terminate while such a key is in the pattern, the terminate order errs rather
+than leaving keys nobody can revoke; terminate the resource again once Waldur answers. A key
+Waldur holds is deleted even when its stamp could not be written. Waldur is asked only while an
+unstamped key is in the pattern: a migrated proxy costs no extra call, but a pattern that keeps
+an unstamped key Waldur does not hold (a hand-made one, or a stray pre-stamp key) costs a key
+listing on every pull and limits sync, so two per membership pass. Per-key commands (pause,
+resume, update, rotate, delete) also reach an unstamped key at the exact alias Waldur names.
+
+A key a 1.0.7 agent minted during a create that was interrupted before the key reached Waldur
+has no row there, so it is never claimed and a terminate leaves it; delete such keys by hand
+(unstamped aliases in a resource's pattern that Waldur does not list). Resources that already
+shared a `backend_id` before this change cannot be separated by the calls that carry only the
+`backend_id` (pause, unblock, per-key commands); terminate one of them and order it again.
 
 ### Limit enforcement
 
@@ -1591,7 +1637,7 @@ block.
 | `rpm_limit` | no | — | Default requests-per-minute cap on each key |
 | `verify_ssl` | no | `true` | Verify the proxy's TLS certificate |
 | `timeout` | no | `30` | Per-request timeout in seconds |
-| `resource_backend_id_source` | no | `slug` | `slug` or `uuid`; see [below](#where-the-backend_id-comes-from) |
+| `resource_backend_id_source` | no | `uuid` | `uuid` or `slug`; see [below](#where-the-backend_id-comes-from) |
 | `ownership_retention_months` | no | `12` | Months, incl. the current one, a removed member is kept; see [ownership] |
 | `openwebui` | no | — | Chat surface; see [The chat surface](#the-chat-surface-open-webui) |
 
@@ -1626,7 +1672,7 @@ offerings:
       tpm_limit: null
       rpm_limit: null
       verify_ssl: true
-      resource_backend_id_source: "uuid"    # key aliases <resource-uuid>-<n>; default "slug"
+      resource_backend_id_source: "uuid"    # key aliases <resource-uuid>-<n> (the default)
 
       # Optional chat surface. Omit the whole block for an API-only offering.
       openwebui:
