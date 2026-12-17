@@ -949,6 +949,12 @@ section below.
 - **Examples**:
   - `60000` for CPU (60 * 1000, converts k-Hours to CPU-minutes)
   - `61440` for memory (60 * 1024, converts gb-Hours to MB-minutes)
+- **In Waldur**: `waldur_site_load_components` sends it to Waldur when the file sets it, so an
+  offering later switched to `configuration_source: waldur` is served the same factor. Waldur
+  stores a whole number: `60000.0` is sent as `60000`, and a fraction such as `0.5` is not sent at
+  all. A warning names the component, the rest of it is still synced, and Waldur keeps its own
+  value. A file that leaves `unit_factor` out leaves Waldur's value alone; a component the command
+  creates then gets Waldur's default of 1.
 
 #### `unit_factor_reporting`
 
@@ -1315,7 +1321,9 @@ waldur_site_load_components -c /etc/waldur/waldur-site-agent-config.yaml
 
 `waldur_site_load_components` is deprecated: configure the components in Waldur and use
 [`configuration_source: waldur`](#configuration_source) instead. It skips offerings whose
-configuration comes from Waldur, which already has their components.
+configuration comes from Waldur, which already has their components. When Waldur answers a component
+create or update with an error, the command logs a warning with the offering, the component, the
+HTTP status and the start of Waldur's answer, and goes on with the next component.
 
 `waldur_site_diagnostics` is designed to exit 1 when an order processing backend's own diagnostics
 fail or its `cluster_name` does not match the offering's `backend_id` in Waldur. Waldur API errors
