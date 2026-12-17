@@ -154,6 +154,9 @@ and bind the required Role to it.
 | `tolerations` | Tolerations for the agent pods | `[]` |
 | `affinity` | Affinity rules for the agent pods | `{}` |
 
+To run the agent as another UID, set `securityContext.runAsUser` (and `runAsGroup`) and
+`podSecurityContext.fsGroup`; the image needs no rebuild.
+
 ### Extending the Pods
 
 | Parameter | Description | Default |

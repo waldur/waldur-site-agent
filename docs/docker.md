@@ -14,7 +14,8 @@ Docker on a host that can reach both Waldur and the backend. On Kubernetes, use 
 - **Architecture.** The image is built for `linux/amd64` only. On an ARM host it runs only under
   emulation (`--platform linux/amd64`), and much slower.
 - **Contents.** Every plugin in the repository at that release, so any `backend_type` works without
-  rebuilding. It runs as the user `waldur` (UID 1000), its entrypoint is `waldur_site_agent`, and
+  rebuilding. It runs as the user `waldur` (UID 1000) unless started as another UID (see
+  [Running as another UID](#running-as-another-uid)), its entrypoint is `waldur_site_agent`, and
   with no arguments it prints the help.
 - **No backend tools.** The image has no SLURM command-line tools (`sacctmgr`, `sacct`) and no
   MUNGE. A containerised agent manages SLURM through
@@ -58,6 +59,20 @@ The agent runs as UID 1000, so on Linux the files must be readable by that UID:
 sudo chown -R 1000 /etc/waldur-site-agent
 sudo chmod 0600 /etc/waldur-site-agent/*
 ```
+
+### Running as another UID
+
+The UID is chosen when the container starts, not when the image is built: the image's files are
+readable by every user, and the agent writes only its heartbeat, to `/tmp`. To run as an existing
+host account, for example one that already owns the configuration files, add `--user` to the
+`docker run` commands below and drop the `chown`:
+
+```bash
+docker run --user 2000:2000 ...
+```
+
+The user needs no entry in the image's `/etc/passwd`. In the Helm chart, set
+`securityContext.runAsUser` (and `runAsGroup`) and `podSecurityContext.fsGroup` instead.
 
 Settings that matter in a container:
 
