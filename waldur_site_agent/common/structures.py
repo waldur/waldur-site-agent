@@ -544,6 +544,55 @@ class WaldurAgentConfiguration(BaseModel):
         return v
 
 
+def _strip_setting_whitespace(value: Any, path: str, trimmed: list[str]) -> Any:  # noqa: ANN401
+    """The settings with surrounding whitespace trimmed from every string, at any depth.
+
+    Records the dotted path of each string it changed in ``trimmed``.
+    """
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped != value:
+            trimmed.append(path)
+        return stripped
+    if isinstance(value, dict):
+        return {
+            key: _strip_setting_whitespace(item, f"{path}.{key}", trimmed)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _strip_setting_whitespace(item, f"{path}[{index}]", trimmed)
+            for index, item in enumerate(value)
+        ]
+    return value
+
+
+def strip_backend_settings(offering_data: dict[str, Any]) -> None:
+    """Trim surrounding whitespace from every string in the backend settings.
+
+    Settings are pasted into Waldur's integration form or a YAML file, where a
+    trailing space or newline is invisible. Kept, it ends up in a host name or a
+    key and fails far from its cause: "https://s3.example.org " made every request
+    fail to resolve the host "s3.example.org%20". No setting means anything by
+    surrounding whitespace, secrets included. Each trimmed path is logged, never
+    its value, so the source can be corrected.
+    """
+    settings = offering_data.get("backend_settings")
+    if not isinstance(settings, dict):
+        return
+    trimmed: list[str] = []
+    offering_data["backend_settings"] = _strip_setting_whitespace(
+        settings, "backend_settings", trimmed
+    )
+    if trimmed:
+        logger.warning(
+            "Offering %s: trimmed surrounding whitespace from %s; correct it where the "
+            "setting is configured",
+            offering_data.get("name") or offering_data.get("waldur_offering_uuid"),
+            ", ".join(trimmed),
+        )
+
+
 def parse_offering(offering_data: dict[str, Any]) -> Offering:
     """Validate one offering's raw configuration, with its plugins' schemas.
 
@@ -563,6 +612,7 @@ def parse_offering(offering_data: dict[str, Any]) -> Offering:
             components[name] = BackendComponent(**validated_data)
         offering_data["backend_components"] = components
 
+    strip_backend_settings(offering_data)
     if "backend_settings" in offering_data:
         offering_data["backend_settings"] = plugin_schemas.validate_backend_settings_for_backends(
             backend_names, offering_data["backend_settings"]
