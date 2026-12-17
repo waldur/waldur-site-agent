@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, cast
 
 from waldur_api_client.client import AuthenticatedClient
 from waldur_api_client.models.offering_user import OfferingUser
@@ -28,6 +28,7 @@ from waldur_site_agent.backend.exceptions import (
     DuplicateResourceError,
     UserNotProvisionedError,
 )
+from waldur_site_agent.common.limit_precision import fit_limit
 
 UNKNOWN_BACKEND_TYPE = "unknown"
 
@@ -1611,17 +1612,27 @@ class BaseBackend(ABC):
         """Set limits for the resource on the backend.
 
         Converts Waldur-unit limits to backend-native units using each
-        component's ``unit_factor`` before delegating to the client.
+        component's ``unit_factor``, then floors each to the component's
+        ``decimal_places`` (default 0, an integer), logging any value that loses
+        part of itself (see ``waldur_site_agent.common.limit_precision``).
 
         Returns:
             Target order UUID when an async backend submits a remote order.
             None when limits were applied synchronously.
         """
         converted_limits = {
-            key: int(value * self.backend_components.get(key, {}).get("unit_factor", 1))
+            key: fit_limit(
+                key,
+                value * self.backend_components.get(key, {}).get("unit_factor", 1),
+                self.backend_components.get(key, {}).get("decimal_places", 0),
+            )
             for key, value in limits.items()
         }
-        self.client.set_resource_limits(resource_backend_id, converted_limits)
+        # A component with ``decimal_places`` hands its client a float: declaring it
+        # is the operator saying that client can take one.
+        self.client.set_resource_limits(
+            resource_backend_id, cast("dict[str, int]", converted_limits)
+        )
         return None
 
     def update_resource_options(

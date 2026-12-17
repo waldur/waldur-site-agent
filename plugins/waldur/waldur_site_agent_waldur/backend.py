@@ -10,7 +10,7 @@ import datetime
 import json
 import logging
 from http import HTTPStatus
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, cast
 from uuid import UUID
 
 from waldur_api_client.api.marketplace_provider_resources import (
@@ -40,6 +40,7 @@ from waldur_site_agent.backend import backends
 from waldur_site_agent.backend import utils as backend_utils
 from waldur_site_agent.backend.exceptions import BackendError, BackendNotReadyError
 from waldur_site_agent.backend.structures import BackendResourceInfo
+from waldur_site_agent.common.limit_precision import held_in_waldur_units
 
 from waldur_site_agent_waldur.client import DEFAULT_PROJECT_ROLE_NAME, WaldurClient
 from waldur_site_agent_waldur.component_mapping import ComponentMapper
@@ -609,11 +610,14 @@ class WaldurBackend(backends.BaseBackend):
             {key: float(value) for key, value in target_limits.items()}
         )
 
-        source_limits: dict[str, int] = {
-            key: int(value) for key, value in source_limits_float.items()
+        # Kept as a fraction where B holds one (a target with ``decimal_places``): the
+        # limits sync writes these back to A every cycle, and flooring here would
+        # overwrite A's fractional order with its floor.
+        source_limits = {
+            key: held_in_waldur_units(value, 1) for key, value in source_limits_float.items()
         }
 
-        return source_limits
+        return cast("dict[str, int]", source_limits)
 
     def _collect_resource_limits(
         self, waldur_resource: WaldurResource

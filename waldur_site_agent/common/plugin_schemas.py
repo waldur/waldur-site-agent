@@ -68,6 +68,12 @@ class TargetComponentConfig(BaseModel):
         gt=0,
         description="Conversion factor: target_value = source_value * factor",
     )
+    decimal_places: int = Field(
+        default=0,
+        ge=0,
+        description="Decimal places the backend can hold for this target component; "
+        "a more precise limit is floored and logged. 0 means integers.",
+    )
 
 
 class PluginComponentSchema(BaseModel):

@@ -80,6 +80,12 @@ class BackendComponent(BaseModel):
         description="Factor for unit conversion in reporting mode. "
         "Falls back to unit_factor if not set.",
     )
+    decimal_places: int = Field(
+        default=0,
+        ge=0,
+        description="Decimal places the backend can hold for a limit, after unit_factor; "
+        "a more precise limit is floored and logged. 0 means integers.",
+    )
     accounting_type: AccountingType = Field(..., description="Component accounting type")
     label: str = Field(..., description="Human-readable label for display")
     limit: float | None = Field(default=None, description="Component limit value")

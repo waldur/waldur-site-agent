@@ -3,6 +3,7 @@
 import datetime
 import pprint
 from enum import Enum
+from typing import cast
 
 import httpx
 from waldur_api_client.client import AuthenticatedClient
@@ -19,6 +20,7 @@ from waldur_site_agent.backend import utils as backend_utils
 from waldur_site_agent.backend.exceptions import BackendError
 from waldur_site_agent.backend.structures import BackendResourceInfo
 from waldur_site_agent.common.component_mapping import ComponentMapper
+from waldur_site_agent.common.limit_precision import fit_limit, held_in_waldur_units
 from waldur_site_agent_slurm import utils
 from waldur_site_agent_slurm.client import SlurmClient
 from waldur_site_agent_slurm.interface import SlurmClientInterface
@@ -731,6 +733,16 @@ class SlurmBackend(backends.BaseBackend):
 
         When no ``target_components`` are configured (passthrough mode),
         the standard ``unit_factor`` conversion is used.
+
+        SLURM holds whole TRES-minutes, so each allocation limit is floored to an
+        integer, with a warning when that drops part of the order. In passthrough
+        mode the Waldur limit written back is what SLURM then holds, in Waldur units
+        (``held / unit_factor``): with ``unit_factor`` 60000 an order of 2.75 is held
+        whole and stays 2.75; with ``unit_factor`` 1 it is held, and billed, as 2. The
+        floor is per month, before a prepaid component is multiplied by its duration,
+        so the Waldur limit and the SLURM budget stay the same number of months apart.
+        In mapping mode the ordered values are written back unchanged: several sources
+        can share a target, so a target value does not convert back to one source.
         """
         allocation_limits: dict[str, int] = {}
         usage_based_limits = backend_utils.get_usage_based_limits(self.backend_components)
@@ -750,15 +762,19 @@ class SlurmBackend(backends.BaseBackend):
                 k: v for k, v in waldur_resource_limits.items() if k in limit_based_components
             }
             converted = self._component_mapper.convert_limits_to_target(limit_values)
-            allocation_limits.update(converted)
+            # Whole TRES-minutes, whatever precision a target declares.
+            allocation_limits.update({k: fit_limit(k, v) for k, v in converted.items()})
         else:
             # Standard mode: apply unit_factor per component
             for component_key in limit_based_components:
                 if component_key in waldur_resource_limits:
-                    allocation_limits[component_key] = (
-                        waldur_resource_limits[component_key]
-                        * self.backend_components[component_key]["unit_factor"]
+                    unit_factor = self.backend_components[component_key]["unit_factor"]
+                    held = fit_limit(
+                        component_key,
+                        waldur_resource_limits[component_key] * unit_factor,
                     )
+                    allocation_limits[component_key] = held
+                    waldur_resource_limits[component_key] = held_in_waldur_units(held, unit_factor)
 
         # For prepaid components, multiply allocation limits by subscription duration.
         # GrpTRESMins is a cumulative budget, so limit * months gives the total budget.
@@ -813,14 +829,30 @@ class SlurmBackend(backends.BaseBackend):
                 )
                 allocation_limits = {k: v for k, v in allocation_limits.items() if k in known_tres}
 
-        # Convert to integers
-        allocation_limits = {k: int(v) for k, v in allocation_limits.items()}
-        waldur_resource_limits = {k: int(v) for k, v in waldur_resource_limits.items()}
+        # SLURM takes whole TRES-minutes. Limit-based values were fitted above (or by
+        # the mapper); this covers the configured usage-based limits.
+        allocation_limits = {k: fit_limit(k, v) for k, v in allocation_limits.items()}
+        # A configured usage-based limit is written back as SLURM holds it, the form
+        # get_resource_limits reads it back in, so the next limits sync finds it equal.
+        for component_key in usage_based_limits:
+            if component_key in allocation_limits:
+                waldur_resource_limits[component_key] = held_in_waldur_units(
+                    allocation_limits[component_key],
+                    self.backend_components[component_key].get("unit_factor", 1),
+                )
+        # Limit-based and usage-based components carry what was ordered or what SLURM
+        # holds (see the docstring); the rest keep their former integer form.
+        waldur_resource_limits = {
+            k: v if k in limit_based_components or k in usage_based_limits else int(v)
+            for k, v in waldur_resource_limits.items()
+        }
 
         logger.info("SLURM allocation limits: %s", allocation_limits)
         logger.info("SLURM Waldur limits: %s", waldur_resource_limits)
 
-        return allocation_limits, waldur_resource_limits
+        # A limit-based Waldur value may now be a fraction SLURM holds whole (see above);
+        # the base signature still says int.
+        return allocation_limits, cast("dict[str, int]", waldur_resource_limits)
 
     def qos_enforced(self) -> bool:
         """Resolve whether QoS is enforced.
@@ -1589,24 +1621,23 @@ class SlurmBackend(backends.BaseBackend):
         self._last_qos = None
 
     def get_resource_limits(self, resource_backend_id: str) -> dict[str, int]:
-        """Get account (or QoS) limits converted to Waldur-readable values."""
+        """Get account (or QoS) limits converted to Waldur-readable values.
+
+        Each is what SLURM holds in Waldur units (``held / unit_factor``), a fraction
+        included: the limits sync writes these back to Waldur every cycle, so flooring
+        here would undo the fraction ``_collect_resource_limits`` wrote at creation.
+        """
         if self._qos_apply_limits():
             raw_limits = self.client.get_qos_grp_tres_mins(resource_backend_id)
-            known = {
-                key: value for key, value in raw_limits.items() if key in self.backend_components
-            }
-            return utils.convert_slurm_units_to_waldur_ones(
-                self.backend_components, known, to_int=True
-            )
-        account_limits_raw = self.client.get_resource_limits(resource_backend_id)
-        known = {
-            key: value
-            for key, value in account_limits_raw.items()
+        else:
+            raw_limits = self.client.get_resource_limits(resource_backend_id)
+        held = {
+            key: held_in_waldur_units(value, self.backend_components[key].get("unit_factor", 1))
+            for key, value in raw_limits.items()
             if key in self.backend_components
         }
-        return utils.convert_slurm_units_to_waldur_ones(
-            self.backend_components, known, to_int=True
-        )
+        # Fractions travel under the int signature, as in ``_collect_resource_limits``.
+        return cast("dict[str, int]", held)
 
     def _setup_resource_limits(
         self, resource_backend_id: str, waldur_resource: WaldurResource
@@ -1646,6 +1677,9 @@ class SlurmBackend(backends.BaseBackend):
         ComponentMapper converts Waldur components (e.g. node_hours) to
         SLURM TRES (e.g. cpu, gpu). When apply_limits_to_qos is set, the
         converted values are written to the per-account QoS.
+
+        Every value is floored to whole TRES-minutes, with a warning when that
+        drops part of the limit; ``decimal_places`` is not honoured here.
         """
         if not self._component_mapper.is_passthrough:
             limit_based_components = [
@@ -1655,17 +1689,20 @@ class SlurmBackend(backends.BaseBackend):
             ]
             limit_values = {k: v for k, v in limits.items() if k in limit_based_components}
             converted = self._component_mapper.convert_limits_to_target(limit_values)
-            int_limits = {k: int(v) for k, v in converted.items()}
+            # SLURM takes whole TRES-minutes, whatever precision a target declares.
+            int_limits = {k: fit_limit(k, v) for k, v in converted.items()}
             self._write_allocation_limits(resource_backend_id, int_limits)
             return
+        # Not the base's conversion: it honours a declared ``decimal_places``, and
+        # sacctmgr refuses a fractional TRES-minute whatever the configuration says.
+        converted_limits = {
+            key: fit_limit(key, value * self.backend_components.get(key, {}).get("unit_factor", 1))
+            for key, value in limits.items()
+        }
         if self._qos_apply_limits():
-            converted_limits = {
-                key: int(value * self.backend_components.get(key, {}).get("unit_factor", 1))
-                for key, value in limits.items()
-            }
             self._write_allocation_limits(resource_backend_id, converted_limits)
             return
-        super().set_resource_limits(resource_backend_id, limits)
+        self.client.set_resource_limits(resource_backend_id, converted_limits)
 
     def sync_resource_end_date(
         self,
