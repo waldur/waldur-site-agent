@@ -864,6 +864,7 @@ def process_offering_user_deletions(
             resource_backend, _ = common_utils.get_backend_for_offering(
                 offering, "membership_sync_backend"
             )
+            common_utils.bind_waldur_client(resource_backend, waldur_rest_client)
             resources = common_processors.fetch_offering_resources(
                 offering, waldur_rest_client, resource_backend
             )

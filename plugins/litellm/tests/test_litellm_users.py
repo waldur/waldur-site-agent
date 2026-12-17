@@ -9,7 +9,7 @@ from unittest import mock
 import pytest
 from waldur_api_client.models.resource_state import ResourceState
 from waldur_site_agent_litellm import chat_accounts, ownership
-from waldur_site_agent_litellm.backend import LiteLLMBackend
+from waldur_site_agent_litellm.backend import META_KEY_RESOURCE, LiteLLMBackend
 from waldur_site_agent_litellm.client import (
     META_CHAT_ACCOUNT,
     META_CHAT_CREATED,
@@ -38,6 +38,8 @@ SETTINGS = {
     },
 }
 RID = "abc123"
+# The resource the fixture keys were minted for (their ownership stamp).
+OWNER = uuid.UUID(int=1).hex
 EMAIL = "ada@example.com"
 USERNAME = "ada"
 TODAY = "2026-10-15"
@@ -86,6 +88,11 @@ def _make_backend(settings: dict | None = None) -> LiteLLMBackend:
     return backend
 
 
+def _owned_key() -> dict:
+    """The resource's one key, stamped as minted for it."""
+    return {"key_alias": f"{RID}-1", "token": "h1", "metadata": {META_KEY_RESOURCE: OWNER}}
+
+
 def _sso_settings() -> dict:
     settings = dict(SETTINGS)
     settings["openwebui"] = {
@@ -98,7 +105,7 @@ def _sso_settings() -> dict:
 
 def _make_resource(backend_id: str = RID) -> SimpleNamespace:
     return SimpleNamespace(
-        uuid=uuid.uuid4(), name="Inference", slug="inference", backend_id=backend_id, limits=None
+        uuid=uuid.UUID(OWNER), name="Inference", slug="inference", backend_id=backend_id, limits=None
     )
 
 
@@ -444,7 +451,7 @@ def test_restoring_an_sso_resource_re_enables_an_unrecorded_trusted_header_accou
     backend = _make_backend(_sso_settings())
     backend.litellm_client.list_users.return_value = [_managed_user()]
     backend.litellm_client.get_user.return_value = _managed_user()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.unblock.return_value = True
     account = dict(TRUSTED_HEADER_ACCOUNT, role=ROLE_DISABLED)
     backend.openwebui_client.find_user.return_value = account
@@ -740,7 +747,7 @@ def test_pull_reports_members_by_offering_username_which_is_what_waldur_diffs_on
         _managed_user("bob@example.com", "bob", resource="another"),
         {"user_id": "unmanaged@example.com", "metadata": {}},
     ]
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
 
     info = backend._pull_backend_resource(RID)
 
@@ -750,7 +757,7 @@ def test_pull_reports_members_by_offering_username_which_is_what_waldur_diffs_on
 def test_a_resource_with_no_members_is_still_a_resource():
     # Existence is decided by the keys; reporting it as missing would re-provision it.
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
 
     assert backend._pull_backend_resource(RID).users == []
 
@@ -811,7 +818,7 @@ def test_a_keyless_managed_resource_winding_down_is_still_missing(state):
 
 def test_a_managed_resource_winding_down_with_keys_is_still_reported():
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     resource = _managed_resource()
     resource.state = ResourceState.ERRED
 
@@ -837,7 +844,7 @@ def test_a_failed_user_listing_on_a_keyless_managed_resource_reads_as_no_members
 def test_a_failed_user_listing_fails_a_strict_pull():
     # The teardown reads "no members" as "no association" and releases the account.
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.list_users.side_effect = BackendError("user list is down")
 
     for resource in (_managed_resource(), _make_resource()):
@@ -911,7 +918,7 @@ def test_terminating_a_resource_removes_its_members_before_its_keys():
     backend = _make_backend()
     backend.litellm_client.list_users.return_value = [_managed_user()]
     backend.litellm_client.get_user.return_value = _managed_user()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     calls = []
     backend.litellm_client.update_user.side_effect = lambda *args: calls.append("users")
     backend.litellm_client.delete_keys.side_effect = lambda tokens: calls.append("keys")
@@ -932,9 +939,10 @@ def test_pausing_also_closes_the_chat_surface():
     # key, which this plugin neither owns nor may block.
     backend = _make_backend()
     backend.litellm_client.list_users.return_value = [_managed_user()]
-    key = {"key_alias": f"{RID}-1", "token": "h1"}
+    key = _owned_key()
     backend.litellm_client.list_keys.return_value = [key]
     backend.litellm_client.get_key.return_value = key
+    backend.litellm_client.block.return_value = True
     backend.openwebui_client.find_user.return_value = {"id": "owui-1", "role": ROLE_ACTIVE}
 
     assert backend.pause_resource(RID) is True
@@ -943,14 +951,14 @@ def test_pausing_also_closes_the_chat_surface():
         {"id": "owui-1", "role": ROLE_ACTIVE}, ROLE_DISABLED
     )
     backend.litellm_client.update_key.assert_called_once_with(
-        "h1", {"blocked": True, "metadata": {"waldur_resource_paused": True}}
+        "h1", {"blocked": True, "metadata": {META_KEY_RESOURCE: OWNER, "waldur_resource_paused": True}}
     )
 
 
 def test_a_pause_that_could_not_close_the_chat_surface_is_not_reported_as_paused():
     backend = _make_backend()
     backend.litellm_client.list_users.return_value = [_managed_user()]
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.block.return_value = True
     backend.openwebui_client.find_user.side_effect = BackendError("chat is down")
 
@@ -961,7 +969,7 @@ def test_restoring_re_enables_the_chat_account():
     backend = _make_backend()
     backend.litellm_client.list_users.return_value = [_managed_user(account="owui-1")]
     backend.litellm_client.get_user.return_value = _managed_user(account="owui-1")
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.unblock.return_value = True
     backend.openwebui_client.find_user.return_value = {"id": "owui-1", "role": ROLE_DISABLED}
 
@@ -996,7 +1004,7 @@ def test_pausing_never_deletes_the_account_even_when_removal_would():
     settings["openwebui"] = dict(SETTINGS["openwebui"], delete_accounts_on_removal=True)
     backend = _make_backend(settings)
     backend.litellm_client.list_users.return_value = [_managed_user()]
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.block.return_value = True
     backend.openwebui_client.find_user.return_value = {"id": "owui-1", "role": ROLE_ACTIVE}
 
@@ -1013,7 +1021,7 @@ def test_restoring_does_not_create_an_account_that_was_never_there():
     # is absent was not paused by this plugin -- there is nothing to restore.
     backend = _make_backend()
     backend.litellm_client.list_users.return_value = [_managed_user()]
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.unblock.return_value = True
     backend.openwebui_client.find_user.return_value = None
 
@@ -1043,7 +1051,7 @@ def test_email_is_taken_from_user_attributes_when_the_caller_passes_no_emails():
 def test_a_failed_user_listing_reports_the_resource_as_existing_not_missing():
     # Otherwise the order processor re-creates a live resource and mints a second key set.
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.list_users.side_effect = BackendError("user list is down")
 
     info = backend._pull_backend_resource(RID)
@@ -1055,7 +1063,7 @@ def test_a_failed_user_listing_reports_the_resource_as_existing_not_missing():
 
 def test_a_failed_user_listing_still_deletes_every_key_on_terminate():
     backend = _make_backend()
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.list_users.side_effect = BackendError("user list is down")
 
     backend.delete_resource(_make_resource())
@@ -1065,7 +1073,7 @@ def test_a_failed_user_listing_still_deletes_every_key_on_terminate():
 
 def test_a_failed_user_listing_still_blocks_every_key_on_pause():
     backend = _make_backend()
-    key = {"key_alias": f"{RID}-1", "token": "h1"}
+    key = _owned_key()
     backend.litellm_client.list_keys.return_value = [key]
     backend.litellm_client.get_key.return_value = key
     backend.litellm_client.list_users.side_effect = BackendError("user list is down")
@@ -1073,7 +1081,7 @@ def test_a_failed_user_listing_still_blocks_every_key_on_pause():
     # False, because chat access could not be revoked -- but the key is blocked.
     assert backend.pause_resource(RID) is False
     backend.litellm_client.update_key.assert_called_once_with(
-        "h1", {"blocked": True, "metadata": {"waldur_resource_paused": True}}
+        "h1", {"blocked": True, "metadata": {META_KEY_RESOURCE: OWNER, "waldur_resource_paused": True}}
     )
 
 
@@ -1098,7 +1106,7 @@ def test_a_removed_member_is_no_longer_listed_so_the_diff_does_not_remove_them_a
     backend.litellm_client.list_users.return_value = [
         _owned_user(_period(RID, "2026-10-01", "2026-10-14"))
     ]
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
 
     assert backend._pull_backend_resource(RID).users == []
 
@@ -1108,7 +1116,7 @@ def test_pause_does_not_touch_a_member_whose_period_has_closed():
     backend.litellm_client.list_users.return_value = [
         _owned_user(_period(RID, "2026-10-01", "2026-10-14"))
     ]
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
     backend.litellm_client.block.return_value = True
 
     assert backend.pause_resource(RID) is True
@@ -1121,7 +1129,7 @@ def test_terminating_a_resource_releases_its_members_rather_than_deleting_them()
         _owned_user(_period(RID, "2026-10-01", None))
     ]
     backend.litellm_client.get_user.return_value = _owned_user(_period(RID, "2026-10-01", None))
-    backend.litellm_client.list_keys.return_value = [{"key_alias": f"{RID}-1", "token": "h1"}]
+    backend.litellm_client.list_keys.return_value = [_owned_key()]
 
     backend.delete_resource(_make_resource())
 

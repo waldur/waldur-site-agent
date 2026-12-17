@@ -155,6 +155,7 @@ class TestUniquenessRetry:
             resource_backend=backend,
             offering=SimpleNamespace(backend_settings={}),
             _check_backend_id_uniqueness=lambda _backend_id: True,
+            _backend_id_uniqueness_enabled=lambda: False,
         )
         info = OfferingBaseProcessor._create_resource_with_uniqueness_check(
             processor,  # type: ignore[arg-type]

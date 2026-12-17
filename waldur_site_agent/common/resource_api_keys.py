@@ -242,14 +242,15 @@ def _apply_resource_pause(
     minted onto such a resource after Waldur paused it would otherwise go live, and
     this also covers a mint that lands before the next membership pass.
     """
+    owner = utils.resource_uuid_kwargs(backend, resource)
     if getattr(resource, "paused", None) is True:
-        backend.pause_resource(resource_backend_id)
+        backend.pause_resource(resource_backend_id, **owner)
     elif getattr(resource, "downscaled", None) is True:
-        backend.downscale_resource(resource_backend_id)
+        backend.downscale_resource(resource_backend_id, **owner)
     else:
         # Clears a pause recorded while the resource had no keys, which a membership
         # sync skipping keyless resources never gets to lift -- or has not yet.
-        backend.restore_resource(resource_backend_id)
+        backend.restore_resource(resource_backend_id, **owner)
 
 
 def _read_resource(waldur_rest_client: AuthenticatedClient, command: ApiKeyCommand) -> object:
@@ -330,11 +331,15 @@ def _create(
         )
         raise ValueError(msg)
     _apply_resource_pause(backend, resource, command.resource_backend_id)
+    owner: dict = {}
+    if getattr(backend, "takes_resource_uuid", False) is True and command.resource_uuid:
+        owner["resource_uuid"] = command.resource_uuid
     key = backend.mint_resource_key(
         command.resource_backend_id,
         reserved,
         **_resource_key_limits(backend, resource),
         **_key_settings(backend, command),
+        **owner,
     )
     try:
         marketplace_resource_api_keys_set_key.sync(

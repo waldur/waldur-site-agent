@@ -262,6 +262,33 @@ class TestCreate(unittest.TestCase):
             {"token_cost": {"day": 5.0, "week": 20.0}},
         )
 
+    def test_hands_a_backend_that_asks_the_resources_uuid(
+        self, mock_list, mock_set_key, mock_erred, mock_retrieve
+    ):
+        """It stamps the key with the resource it was minted for."""
+        mock_list.return_value = []
+        backend = self._backend()
+        backend.takes_resource_uuid = True
+
+        resource_api_keys.execute_api_key_command(
+            mock.sentinel.client, backend, _command("create", client_id="")
+        )
+
+        self.assertEqual(backend.mint_resource_key.call_args.kwargs["resource_uuid"], "res-uuid")
+
+    def test_a_backend_that_does_not_ask_gets_no_uuid(
+        self, mock_list, mock_set_key, mock_erred, mock_retrieve
+    ):
+        """It keeps the signature it was written against (a Mock's flag is not True)."""
+        mock_list.return_value = []
+        backend = self._backend()
+
+        resource_api_keys.execute_api_key_command(
+            mock.sentinel.client, backend, _command("create", client_id="")
+        )
+
+        self.assertNotIn("resource_uuid", backend.mint_resource_key.call_args.kwargs)
+
     def test_a_backend_without_periods_gets_no_windows(
         self, mock_list, mock_set_key, mock_erred, mock_retrieve
     ):

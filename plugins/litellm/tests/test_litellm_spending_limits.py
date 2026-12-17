@@ -15,6 +15,7 @@ from waldur_site_agent_litellm.backend import (
     META_HOLDER_CHAT_WINDOWS,
     META_KEY_LIMITS,
     META_RESOURCE_LIMITS,
+    META_KEY_RESOURCE,
     LiteLLMBackend,
 )
 from waldur_site_agent_litellm.client import META_KEY, META_RESOURCE, META_USERNAME
@@ -39,6 +40,10 @@ COMPONENTS = {
     "token_cost": {"measured_unit": "USD", "accounting_type": "usage"},
 }
 RID = "abc123"
+# The resource the fixture keys were minted for (their ownership stamp).
+OWNER = uuid.UUID(int=1).hex
+# The resource the fixture keys were minted for (their ownership stamp).
+OWNER = uuid.UUID(int=1).hex
 ADA = "ada@example.com"
 DAY = {"max_budget": 5, "budget_duration": "1d"}
 WEEK = {"max_budget": 20, "budget_duration": "7d"}
@@ -71,8 +76,7 @@ def _key(alias: str, *, windows: list | None = None, **meta) -> dict:
     record: dict = {"key_alias": alias, "token": f"h-{alias}", "blocked": False}
     if windows is not None:
         record["budget_limits"] = windows
-    if meta:
-        record["metadata"] = dict(meta)
+    record["metadata"] = {META_KEY_RESOURCE: OWNER, **meta}
     return record
 
 
@@ -86,7 +90,7 @@ def _writes(backend: LiteLLMBackend) -> dict:
 
 
 def _resource(**fields) -> Resource:
-    return Resource.from_dict({"uuid": uuid.uuid4().hex, "backend_id": RID, **fields})
+    return Resource.from_dict({"uuid": OWNER, "backend_id": RID, **fields})
 
 
 # --- the windows a key gets --------------------------------------------------------
@@ -737,7 +741,7 @@ def test_a_resource_command_carries_its_spending_limits_to_new_keys() -> None:
         additional_properties={"spending_limits": {"token_cost": {"week": 20}}},
     )
 
-    backend.create_resource_with_id(resource, RID)
-    list(backend.generate_resource_keys(RID, count=1))
+    info = backend.create_resource_with_id(resource, RID)
+    list(backend.generate_resource_keys(info.backend_id, count=1))
 
     assert backend.litellm_client.generate_key.call_args.kwargs["budget_limits"] == [WEEK]

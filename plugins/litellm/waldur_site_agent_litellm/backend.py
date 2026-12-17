@@ -19,10 +19,15 @@ import math
 import re
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 
+from waldur_api_client.api.marketplace_resource_api_keys import (
+    marketplace_resource_api_keys_list,
+)
 from waldur_api_client.client import AuthenticatedClient
 from waldur_api_client.models.resource import Resource as WaldurResource
+from waldur_api_client.models.resource_api_key_state import ResourceApiKeyState
 
 from waldur_site_agent.backend import ALL_MODELS, DEFAULT_RESOURCE_KEY_COUNT, backends
 from waldur_site_agent.backend.exceptions import BackendError
@@ -132,6 +137,16 @@ META_HOLDER_CHAT = "waldur_holder_chat_spend"
 META_HOLDER_CHAT_WINDOWS = "waldur_holder_chat_spend_windows"
 META_CARRIED_WINDOWS = "waldur_carried_spend_windows"
 
+# ``waldur_resource_uuid``: the Waldur resource the key was minted for. An alias only
+# says which slot pattern a key falls in, and under ``slug`` that pattern is chosen by
+# whoever orders the resource -- it can match a key an operator made by hand, or the
+# keys of another resource that got the same backend id. A key is the resource's only
+# when it carries this stamp, and carries its UUID wherever the call knows it.
+META_KEY_RESOURCE = "waldur_resource_uuid"
+# Keys minted before the stamp existed carry the limit stamps instead, which only this
+# plugin writes. They stay the resource's; a key with none of these is not the plugin's.
+_LEGACY_KEY_MARKERS = (META_RESOURCE_LIMITS, META_KEY_LIMITS, META_KEY_PAUSED)
+
 # Held across each read-modify-write of a key's metadata. ``/key/update`` replaces
 # ``metadata`` whole, and in event mode the hourly status pass rewrites budgets on the
 # main thread while STOMP handlers pause and update keys on theirs: a pause landing
@@ -181,14 +196,14 @@ PROVISIONING_MANAGED_PASSWORD = "managed_password"  # noqa: S105 - a mode name, 
 
 # What a new resource's backend id -- and so every key alias beneath it -- is derived from.
 #
+# ``uuid`` (default): the resource UUID hex. Nothing but the agent writes aliases of that
+# shape, so a hand-made key can never fall inside a resource's slot pattern.
+#
 # ``slug``: whatever the order processor passes in, i.e. ``allocation_prefix`` plus the
 # resource slug. The slug comes from a name the ordering user picks, and key aliases
-# share the proxy's one global namespace with every hand-made key, so a resource named
-# after an existing key's stem would adopt it as one of its slots. Kept as the default
-# only because it is what existing deployments already run.
-#
-# ``uuid``: the resource UUID hex. Nothing but the agent writes aliases of that shape, so
-# a hand-made key can never fall inside a resource's slot pattern.
+# share the proxy's one global namespace with every hand-made key, so a resource can be
+# named after an existing key's stem. The ownership stamp below is what keeps such a key
+# out of the resource, and a create over one is refused.
 BACKEND_ID_SOURCE_SLUG = "slug"
 BACKEND_ID_SOURCE_UUID = "uuid"
 _BACKEND_ID_SOURCES = (BACKEND_ID_SOURCE_SLUG, BACKEND_ID_SOURCE_UUID)
@@ -248,6 +263,15 @@ class LiteLLMBackend(backends.BaseBackend):
     # since an API-only offering has no use for it and each ask costs a Waldur listing.
     requires_resource_key_assignees = False
 
+    # ``mint_resource_key`` takes the resource's UUID, which it stamps on the key as
+    # its owner (``META_KEY_RESOURCE``); pause, downscale, restore and
+    # ``set_resource_limits`` take it to act on that resource's keys only.
+    takes_resource_uuid = True
+
+    # The order processor's Waldur client, so a pull and a terminate can ask which
+    # unstamped keys Waldur holds for the resource (``_claim_waldur_keys``).
+    wants_waldur_client = True
+
     def __init__(
         self, backend_settings: dict, backend_components: dict[str, dict]
     ) -> None:
@@ -288,7 +312,7 @@ class LiteLLMBackend(backends.BaseBackend):
         self.default_rpm_limit = backend_settings.get("rpm_limit")
 
         self.backend_id_source = str(
-            backend_settings.get("resource_backend_id_source") or BACKEND_ID_SOURCE_SLUG
+            backend_settings.get("resource_backend_id_source") or BACKEND_ID_SOURCE_UUID
         )
         if self.backend_id_source not in _BACKEND_ID_SOURCES:
             msg = (
@@ -296,6 +320,12 @@ class LiteLLMBackend(backends.BaseBackend):
                 f"expected one of {', '.join(_BACKEND_ID_SOURCES)}"
             )
             raise BackendError(msg)
+        # Under ``slug`` two resources can derive the same backend id (``project_slug``
+        # naming), and they would then share every key-pattern call that carries only
+        # the backend id: pause, unblock, limits. The create refusal catches that only
+        # when the first resource already has keys, so Waldur's backend-id history is
+        # checked as well, whatever ``check_backend_id_uniqueness`` says.
+        self.requires_unique_backend_id = self.backend_id_source == BACKEND_ID_SOURCE_SLUG
 
         # The limits of the resource currently being provisioned, as
         # ``(backend_id, limits)``. The core mints the keys in a separate call
@@ -304,6 +334,20 @@ class LiteLLMBackend(backends.BaseBackend):
         # few calls apart; anything that misses this window is repaired by
         # ``sync_resource_limits`` on the next cycle.
         self._pending_limits: tuple[str, dict] | None = None
+        # ``(backend_id, resource UUID)`` of the resource being provisioned, for the same
+        # reason: the prune and the mint that follow ``_provision`` carry only the
+        # backend id, and the keys they touch are told apart by the UUID. Not consumed,
+        # since both calls read it; a stale value is harmless because it is only read
+        # back for the backend id it was parked under.
+        self._provisioning: tuple[str, str] | None = None
+        # Bound by the order processor (``wants_waldur_client``); None when the backend
+        # is driven without one, and unstamped keys then stay unclaimed.
+        self.waldur_rest_client: AuthenticatedClient | None = None
+        # ``(backend_id, resource UUID)`` of the pull in progress, so the existence
+        # check under it counts only that resource's keys. Keyed by backend id like
+        # ``_provisioning``: a pull of another resource reads None and falls back to
+        # any stamp.
+        self._pulling: tuple[str, str] | None = None
 
         # Resources this instance last paused or downscaled, until it restores them.
         # The proxy has no object for a resource, so a resource with no keys has
@@ -466,11 +510,13 @@ class LiteLLMBackend(backends.BaseBackend):
         """
         return re.compile(rf"{re.escape(resource_backend_id)}-[0-9]+")
 
-    def _resource_keys(self, resource_backend_id: str) -> dict:
-        """Return ``{alias: record}`` for every key the resource owns.
+    def _slot_keys(self, resource_backend_id: str) -> dict:
+        """Return ``{alias: record}`` for every key in the resource's slot pattern.
 
-        ``/key/list`` narrows by substring server-side, which is not precise enough on
-        its own, so the exact slot pattern is applied to what comes back.
+        Whoever made them: this is what the proxy's alias namespace holds, and so what a
+        new slot must not collide with. ``/key/list`` narrows by substring server-side,
+        which is not precise enough on its own, so the exact slot pattern is applied to
+        what comes back.
         """
         pattern = self._slot_pattern(resource_backend_id)
         found = {}
@@ -479,6 +525,97 @@ class LiteLLMBackend(backends.BaseBackend):
             if isinstance(alias, str) and pattern.fullmatch(alias):
                 found[alias] = record
         return found
+
+    @staticmethod
+    def _uuid_hex(value: str | None) -> str | None:
+        """A resource UUID in the dashless hex form the stamp is written in.
+
+        Waldur sends it dashed in a key command and bare in a resource's ``uuid``;
+        compared as given, the same resource would read as two owners.
+        """
+        if not value:
+            return None
+        try:
+            return uuid.UUID(str(value)).hex
+        except ValueError:
+            logger.warning("Resource UUID %r is not a UUID; stamping it as given", value)
+            return str(value)
+
+    @classmethod
+    def _key_owner(cls, record: dict) -> str | None:
+        """The resource UUID stamped on the key, or None when it carries none."""
+        stamp = cls._key_metadata(record).get(META_KEY_RESOURCE)
+        return str(stamp) if stamp else None
+
+    @classmethod
+    def _owns(
+        cls, record: dict, resource_uuid: str | None, *, allow_legacy: bool = True
+    ) -> bool:
+        """Whether the key is the resource's, by its ownership stamp.
+
+        A stamped key is the resource's when the stamp is ``resource_uuid``, or any
+        stamp when the caller does not know the UUID: a create over a slot pattern that
+        already holds keys stamped for another resource is refused, so outside a create
+        a stamp in the pattern is the resource's own. An unstamped key minted before the
+        stamp existed counts through its limit stamps (``allow_legacy``); a key with
+        neither was made by someone else.
+        """
+        owner = cls._key_owner(record)
+        if owner is not None:
+            return resource_uuid is None or owner == resource_uuid
+        if not allow_legacy:
+            return False
+        metadata = cls._key_metadata(record)
+        return any(marker in metadata for marker in _LEGACY_KEY_MARKERS)
+
+    def _resource_keys(
+        self, resource_backend_id: str, resource_uuid: str | None = None
+    ) -> dict:
+        """Return ``{alias: record}`` for every key the resource owns.
+
+        The slot pattern narrows the proxy's keys to the resource's aliases; the
+        ownership stamp (``_owns``) then drops the ones the plugin did not mint for it.
+        Every pause, budget, unblock and delete goes through here, so a key outside it
+        is never touched.
+        """
+        return {
+            alias: record
+            for alias, record in self._slot_keys(resource_backend_id).items()
+            if self._owns(record, resource_uuid)
+        }
+
+    def _keys_with_named(self, resource_backend_id: str, client_id: str) -> dict:
+        """The resource's keys, plus the key a per-key command names if it is unstamped.
+
+        A per-key command names an alias Waldur holds for this resource, and aliases are
+        unique on the proxy, so the key at that alias is the resource's even when it was
+        minted before any stamp and the membership pass has not stamped it yet. Without
+        this, a delete of such a key would report it gone while it keeps serving. A key
+        stamped for another resource stays out.
+        """
+        slot = self._slot_keys(resource_backend_id)
+        named = slot.get(client_id)
+        # The named key's own stamp says which resource the command is for, so its
+        # siblings -- read for the resource's pause and limits -- are that resource's
+        # only, not another offering's under the same backend id.
+        owner = self._key_owner(named) if named is not None else None
+        owned = {alias: record for alias, record in slot.items() if self._owns(record, owner)}
+        if named is not None and owner is None:
+            owned[client_id] = named
+        return owned
+
+    @classmethod
+    def _sibling_owner(cls, records: dict) -> str | None:
+        """The resource UUID the resource's keys are stamped with, when they agree on one."""
+        owners = {owner for record in records.values() if (owner := cls._key_owner(record))}
+        return owners.pop() if len(owners) == 1 else None
+
+    def _provisioning_uuid(self, resource_backend_id: str) -> str | None:
+        """The UUID parked by ``_provision`` for this backend id, if it is the one."""
+        parked = self._provisioning
+        if parked is None or parked[0] != resource_backend_id:
+            return None
+        return parked[1]
 
     @staticmethod
     def _token(record: dict) -> str | None:
@@ -769,12 +906,57 @@ class LiteLLMBackend(backends.BaseBackend):
     def _client_id(self, waldur_resource: WaldurResource) -> str:
         return str(getattr(waldur_resource.uuid, "hex", waldur_resource.uuid))
 
-    def _provision(self, backend_id: str, waldur_resource: WaldurResource) -> BackendResourceInfo:
+    def _refuse_foreign_keys(
+        self, backend_id: str, resource_uuid: str, *, restore: bool
+    ) -> None:
+        """Refuse to provision over keys in the slot pattern that are not this resource's.
+
+        Runs before anything is registered. A key the plugin did not mint for this
+        resource -- a hand-made one whose stem the resource was named after, or a key
+        of another resource that got the same backend id -- would otherwise be pruned
+        right after when Waldur lists other keys for the resource, and adopted when it
+        lists none or cannot be read: its budget rewritten, blocked and unblocked with
+        the resource, and deleted when it is terminated.
+        Keys stamped with this resource's UUID are the residue of an interrupted
+        create and pass: the prune clears the ones Waldur does not hold, when Waldur lists
+        any keys for the resource at all. On a restore, unstamped keys minted
+        before the stamp existed are the resource's own and pass too.
+        """
+        foreign = sorted(
+            alias
+            for alias, record in self._slot_keys(backend_id).items()
+            if not self._owns(record, resource_uuid, allow_legacy=restore)
+        )
+        if not foreign:
+            return
+        # The aliases go to the agent's log only: the order's error is shown to the
+        # person who ordered it, and the keys are not theirs.
+        logger.warning(
+            "Refusing to provision resource %s under backend id %s: the proxy holds "
+            "key(s) %s in its slot pattern that were not minted for it",
+            resource_uuid,
+            backend_id,
+            ", ".join(foreign),
+        )
+        msg = (
+            f"Backend id {backend_id!r} is already used by {len(foreign)} key(s) on the "
+            "LiteLLM proxy that do not belong to this resource. Order it under another "
+            "name (or project, where the project's name is used), or set "
+            "resource_backend_id_source: uuid on the offering"
+        )
+        raise LiteLLMBackendError(msg)
+
+    def _provision(
+        self, backend_id: str, waldur_resource: WaldurResource, *, restore: bool = False
+    ) -> BackendResourceInfo:
         """Register the resource without minting keys.
 
         The core generates the keys separately (``generate_resource_keys``) and pushes
         each to Waldur, so nothing secret travels in ``backend_metadata``.
         """
+        resource_uuid = str(self._uuid_hex(self._client_id(waldur_resource)))
+        self._refuse_foreign_keys(backend_id, resource_uuid, restore=restore)
+        self._provisioning = (backend_id, resource_uuid)
         limits = waldur_resource.limits.to_dict() if waldur_resource.limits else {}
         # Handed to the keys minted right after this, so a resource does not spend its
         # first cycle on the offering-wide defaults alone.
@@ -821,17 +1003,17 @@ class LiteLLMBackend(backends.BaseBackend):
         """
         del user_context
         backend_id = resource_backend_id
-        if (
-            self.backend_id_source == BACKEND_ID_SOURCE_UUID
-            and resource_backend_id != waldur_resource.backend_id
-        ):
+        restore = bool(waldur_resource.backend_id) and (
+            resource_backend_id == waldur_resource.backend_id
+        )
+        if self.backend_id_source == BACKEND_ID_SOURCE_UUID and not restore:
             backend_id = self._client_id(waldur_resource)
             logger.info(
                 "Using resource UUID %s as backend id instead of %s",
                 backend_id,
                 resource_backend_id,
             )
-        return self._provision(backend_id, waldur_resource)
+        return self._provision(backend_id, waldur_resource, restore=restore)
 
     def create_resource(
         self, waldur_resource: WaldurResource, user_context: dict | None = None
@@ -841,13 +1023,20 @@ class LiteLLMBackend(backends.BaseBackend):
         return self._provision(self._client_id(waldur_resource), waldur_resource)
 
     def pull_resource(self, waldur_resource: WaldurResource) -> BackendResourceInfo | None:
-        """Report a resource whose keys are managed one by one as existing, keys or not.
+        """Claim the resource's unstamped keys from Waldur, then report whether it exists.
 
-        On such an offering a resource starts with no keys and a manager can delete
-        every one of them, so the keys say nothing about whether it exists. Reading
-        "no keys" as "missing" drops it from the membership sync: its members get no
-        LiteLLM user or chat account, departed members keep theirs, and its limits
-        are not mirrored.
+        Every pass and every create of a resource with a backend id starts here, so
+        keys an older agent minted are stamped before anything decides by them: the
+        existence check, the status pass's pause, the limits sync. A hand-made key
+        Waldur does not hold stays out, so it cannot make a resource look provisioned
+        and skip the create refusal.
+
+        A resource whose keys are managed one by one is reported as existing, keys or
+        not. On such an offering a resource starts with no keys and a manager can
+        delete every one of them, so the keys say nothing about whether it exists.
+        Reading "no keys" as "missing" drops it from the membership sync: its members
+        get no LiteLLM user or chat account, departed members keep theirs, and its
+        limits are not mirrored.
 
         The key-based answer stays for every other offering, where ``None`` is what
         makes the order processor re-provision a restored resource's keys. Here a
@@ -860,16 +1049,33 @@ class LiteLLMBackend(backends.BaseBackend):
             exists_without_keys,
         )
 
-        if not exists_without_keys(waldur_resource):
-            return super().pull_resource(waldur_resource)
-        backend_id = waldur_resource.backend_id
+        if waldur_resource.backend_id and self.waldur_rest_client is not None:
+            try:
+                self._claim_waldur_keys(waldur_resource, self.waldur_rest_client)
+            except BackendError:
+                if self.strict_pull_requested():
+                    raise
+                logger.exception(
+                    "Unable to claim the keys of resource %s", waldur_resource.uuid
+                )
+        if exists_without_keys(waldur_resource):
+            backend_id = waldur_resource.backend_id
+            try:
+                return self._resource_info(backend_id)
+            except Exception:
+                if self.strict_pull_requested():
+                    raise
+                logger.exception("Error while pulling resource [%s]", backend_id)
+                return None
+        if waldur_resource.backend_id:
+            self._pulling = (
+                str(waldur_resource.backend_id),
+                str(self._uuid_hex(self._client_id(waldur_resource))),
+            )
         try:
-            return self._resource_info(backend_id)
-        except Exception:
-            if self.strict_pull_requested():
-                raise
-            logger.exception("Error while pulling resource [%s]", backend_id)
-            return None
+            return super().pull_resource(waldur_resource)
+        finally:
+            self._pulling = None
 
     def _pull_backend_resource(self, resource_backend_id: str) -> BackendResourceInfo | None:
         """Report the resource as existing when it owns at least one key.
@@ -880,7 +1086,11 @@ class LiteLLMBackend(backends.BaseBackend):
         that is already there. An offering that manages keys one by one does not get
         here; see ``pull_resource``.
         """
-        if self._resource_keys(resource_backend_id):
+        pulling = self._pulling
+        resource_uuid = (
+            pulling[1] if pulling is not None and pulling[0] == resource_backend_id else None
+        )
+        if self._resource_keys(resource_backend_id, resource_uuid):
             return self._resource_info(resource_backend_id)
         return None
 
@@ -948,10 +1158,18 @@ class LiteLLMBackend(backends.BaseBackend):
         without the stamp, a key minted before the offering named its ``models`` would
         keep calling every model the proxy serves.
         """
-        existing = self._resource_keys(resource_backend_id)
+        resource_uuid = self._provisioning_uuid(resource_backend_id)
+        taken = self._slot_keys(resource_backend_id)
+        existing = {
+            alias: record for alias, record in taken.items() if self._owns(record, resource_uuid)
+        }
         blocked = self._resource_is_paused(resource_backend_id, existing)
         limits = self._take_pending_limits(resource_backend_id)
-        free = self._free_aliases(resource_backend_id, set(existing))
+        metadata: dict = {META_RESOURCE_LIMITS: limits}
+        self._stamp_owner(metadata, existing, resource_uuid)
+        # Every alias in the pattern is skipped, the resource's or not: the proxy
+        # refuses a duplicate alias outright.
+        free = self._free_aliases(resource_backend_id, set(taken))
         for _ in range(count):
             alias = next(free)
             response = self._mint(
@@ -959,7 +1177,7 @@ class LiteLLMBackend(backends.BaseBackend):
                 blocked=blocked,
                 limits=limits,
                 metadata={
-                    META_RESOURCE_LIMITS: limits,
+                    **metadata,
                     META_KEY_MODELS: [ALL_MODELS],
                     META_RESOURCE_PAUSED: blocked,
                 },
@@ -1624,7 +1842,7 @@ class LiteLLMBackend(backends.BaseBackend):
         if not self._slot_pattern(resource_backend_id).fullmatch(client_id):
             msg = f"{client_id!r} is not a key slot of resource {resource_backend_id}"
             raise LiteLLMBackendError(msg)
-        records = self._resource_keys(resource_backend_id)
+        records = self._keys_with_named(resource_backend_id, client_id)
         record = records.get(client_id)
         if record is None:
             if known_client_ids is None or client_id not in known_client_ids:
@@ -1882,6 +2100,7 @@ class LiteLLMBackend(backends.BaseBackend):
                 META_RESOURCE_LIMITS: resource_limits,
                 META_RESOURCE_PAUSED: resource_paused,
             }
+            self._stamp_owner(metadata, records)
         else:
             # Checked before anything is created: a refused list leaves nothing behind.
             models = self._key_models(allowed_models)
@@ -1905,6 +2124,7 @@ class LiteLLMBackend(backends.BaseBackend):
                 META_KEY_MODELS: self._models_stamp(allowed_models),
                 META_RESOURCE_PAUSED: blocked,
             }
+            self._stamp_owner(metadata, records)
             self._record_chat_deduction(metadata, deduction)
             logger.warning("Key %s is missing from the proxy; minting a replacement", client_id)
         new_key = self._mint(
@@ -1920,12 +2140,27 @@ class LiteLLMBackend(backends.BaseBackend):
         self._follow_key_chat(resource_backend_id, client_id, None if blocked else models)
         return new_key
 
+    @classmethod
+    def _stamp_owner(
+        cls, metadata: dict, records: dict, resource_uuid: str | None = None
+    ) -> None:
+        """Stamp the resource's UUID on a key about to be minted, when it is known.
+
+        From the caller, or else from the resource's other keys. A key minted without
+        it still carries the limit stamps, so it stays the resource's as a legacy key.
+        """
+        owner = resource_uuid or cls._sibling_owner(records)
+        if owner:
+            metadata[META_KEY_RESOURCE] = owner
+
     def prune_unknown_resource_keys(self, resource_backend_id: str, keep: list) -> None:
         """Drop the resource's keys that Waldur does not hold.
 
         Runs at provisioning, before anything is minted, so the only keys in scope are
         the residue of an interrupted earlier create: live at the proxy with no row in
-        Waldur, which means nothing could ever rotate or revoke them.
+        Waldur, which means nothing could ever rotate or revoke them. Only keys the
+        plugin minted for this resource are in scope (``_resource_keys``); a key someone
+        else made in the same slot pattern is never deleted here.
 
         The core only calls this with a set it could actually read — ``None`` there
         means unknown and nothing is pruned — so an empty ``keep`` here is a genuine
@@ -1934,7 +2169,9 @@ class LiteLLMBackend(backends.BaseBackend):
         keep_set = set(keep)
         doomed = [
             token
-            for alias, record in self._resource_keys(resource_backend_id).items()
+            for alias, record in self._resource_keys(
+                resource_backend_id, self._provisioning_uuid(resource_backend_id)
+            ).items()
             if alias not in keep_set and (token := self._token(record))
         ]
         if not doomed:
@@ -1957,6 +2194,7 @@ class LiteLLMBackend(backends.BaseBackend):
         resource_limits: dict | None = None,
         spending_limits: dict | None = None,
         resource_spending_limits: dict | None = None,
+        resource_uuid: str | None = None,
     ) -> dict:
         """Add one key to the resource, as its next free ``<backend_id>-<n>`` slot.
 
@@ -1972,29 +2210,39 @@ class LiteLLMBackend(backends.BaseBackend):
         from the same read, so a first key is held to them from its mint rather than
         from the next membership sync. Without them (an older core) the stamp is used
         as before.
+
+        ``resource_uuid`` is stamped on the key as its owner (``META_KEY_RESOURCE``);
+        from an older core, the UUID its sibling keys carry is used instead.
         """
         # Checked before anything is created: a refused list leaves nothing behind.
         models = self._key_models(allowed_models)
-        records = self._resource_keys(resource_backend_id)
+        resource_uuid = self._uuid_hex(resource_uuid)
+        taken = self._slot_keys(resource_backend_id)
+        records = {
+            alias: record for alias, record in taken.items() if self._owns(record, resource_uuid)
+        }
         blocked = self._resource_is_paused(resource_backend_id, records)
         own_limits = self._key_own_limits(limits, spending_limits)
         resource_limits = self._waldur_or_stamped_limits(
             records, resource_limits, resource_spending_limits
         )
+        # Every alias in the pattern is skipped, the resource's or not: the proxy
+        # refuses a duplicate alias outright.
         alias = next(
-            self._free_aliases(resource_backend_id, set(records) | set(reserved_client_ids))
+            self._free_aliases(resource_backend_id, set(taken) | set(reserved_client_ids))
         )
+        metadata = {
+            META_KEY_LIMITS: own_limits,
+            META_RESOURCE_LIMITS: resource_limits,
+            META_KEY_MODELS: self._models_stamp(allowed_models),
+        }
+        self._stamp_owner(metadata, records, resource_uuid)
         response = self._mint(
             alias,
             blocked=blocked,
             limits=self._tighter_limits(own_limits, resource_limits),
             models=models,
-            metadata={
-                META_KEY_LIMITS: own_limits,
-                META_RESOURCE_LIMITS: resource_limits,
-                META_KEY_MODELS: self._models_stamp(allowed_models),
-                META_RESOURCE_PAUSED: blocked,
-            },
+            metadata={**metadata, META_RESOURCE_PAUSED: blocked},
         )
         logger.info("Minted LiteLLM key %s (blocked=%s)", alias, blocked)
         if not blocked:
@@ -2007,7 +2255,7 @@ class LiteLLMBackend(backends.BaseBackend):
         The pause is recorded on the key, so a resource restore leaves it blocked. A
         key the proxy no longer holds cannot serve, so it counts as paused.
         """
-        record = self._resource_keys(resource_backend_id).get(client_id)
+        record = self._keys_with_named(resource_backend_id, client_id).get(client_id)
         if record is None:
             logger.warning(
                 "LiteLLM key %s is missing from the proxy; it cannot serve, so it counts "
@@ -2074,7 +2322,7 @@ class LiteLLMBackend(backends.BaseBackend):
         never reached Waldur. Every field is written whole, so a replay changes nothing.
         """
         models = self._key_models(allowed_models)
-        records = self._resource_keys(resource_backend_id)
+        records = self._keys_with_named(resource_backend_id, client_id)
         record = records.get(client_id)
         if record is None:
             msg = (
@@ -2129,7 +2377,7 @@ class LiteLLMBackend(backends.BaseBackend):
         Its holder's chat closes with it, and their record stops pointing at it, so a
         resource restore does not reopen chat on a key that is gone.
         """
-        record = self._resource_keys(resource_backend_id).get(client_id)
+        record = self._keys_with_named(resource_backend_id, client_id).get(client_id)
         if record is None:
             logger.info("LiteLLM key %s is already gone from the proxy", client_id)
         else:
@@ -2163,6 +2411,15 @@ class LiteLLMBackend(backends.BaseBackend):
         if not backend_id:
             logger.warning("No backend_id for resource %s; nothing to delete", waldur_resource.uuid)
             return
+        resource_uuid = self._uuid_hex(self._client_id(waldur_resource))
+        if self.waldur_rest_client is not None:
+            # Keys an older agent minted are the resource's too, and a terminate is
+            # the last call that can revoke them: Waldur lists the resource no more.
+            owned = self._claim_waldur_keys(
+                waldur_resource, self.waldur_rest_client, strict=True
+            )
+        else:
+            owned = self._resource_keys(backend_id, resource_uuid)
         # Members first, keys second. A member left behind after the keys are gone is
         # the dangerous residue: they can still chat (that traffic never touched this
         # resource's keys) and their spend accrues against a resource Waldur has
@@ -2171,7 +2428,7 @@ class LiteLLMBackend(backends.BaseBackend):
 
         tokens = []
         orphans = []
-        for alias, record in self._resource_keys(backend_id).items():
+        for alias, record in owned.items():
             token = self._token(record)
             if token:
                 tokens.append(token)
@@ -2235,7 +2492,9 @@ class LiteLLMBackend(backends.BaseBackend):
 
     # --- state transitions ------------------------------------------------------
 
-    def pause_resource(self, resource_backend_id: str) -> bool:
+    def pause_resource(
+        self, resource_backend_id: str, resource_uuid: str | None = None
+    ) -> bool:
         """Block every key of the resource.
 
         Reports success only when nothing is left serving. The return value is the
@@ -2252,9 +2511,14 @@ class LiteLLMBackend(backends.BaseBackend):
         blocked and stamped blocked for its resource (``META_RESOURCE_PAUSED``), which is
         what the restore goes by; a key already blocked is left alone
         (``_block_for_resource``).
+
+        ``resource_uuid`` (from a core that sends it, ``takes_resource_uuid``) narrows
+        the keys to the ones stamped for this resource: two offerings on one proxy can
+        each hand out the same slug backend id, and Waldur's uniqueness check sees one
+        offering only.
         """
         self._paused_resources.add(resource_backend_id)
-        records = self._resource_keys(resource_backend_id)
+        records = self._resource_keys(resource_backend_id, self._uuid_hex(resource_uuid))
         if not records:
             logger.warning(
                 "Resource %s owns no keys on the LiteLLM proxy; nothing to pause",
@@ -2283,7 +2547,9 @@ class LiteLLMBackend(backends.BaseBackend):
                 paused = False
         return paused
 
-    def restore_resource(self, resource_backend_id: str) -> bool:
+    def restore_resource(
+        self, resource_backend_id: str, resource_uuid: str | None = None
+    ) -> bool:
         """Unblock every key of the resource.
 
         The mirror of :meth:`pause_resource`, and asymmetric with it on purpose: a
@@ -2311,7 +2577,7 @@ class LiteLLMBackend(backends.BaseBackend):
         too (``_write_key_budgets``), from the limits stamped on each key.
         """
         self._paused_resources.discard(resource_backend_id)
-        records = self._resource_keys(resource_backend_id)
+        records = self._resource_keys(resource_backend_id, self._uuid_hex(resource_uuid))
         if not records:
             logger.warning(
                 "Resource %s owns no keys on the LiteLLM proxy; nothing to restore",
@@ -2388,9 +2654,11 @@ class LiteLLMBackend(backends.BaseBackend):
             self._write_key_budgets(resource_backend_id, records, None)
         return restored
 
-    def downscale_resource(self, resource_backend_id: str) -> bool:
+    def downscale_resource(
+        self, resource_backend_id: str, resource_uuid: str | None = None
+    ) -> bool:
         """A key has no partial-capacity state; block it as the safe interpretation."""
-        return self.pause_resource(resource_backend_id)
+        return self.pause_resource(resource_backend_id, resource_uuid)
 
     # --- limits -----------------------------------------------------------------
 
@@ -2401,7 +2669,9 @@ class LiteLLMBackend(backends.BaseBackend):
         del waldur_resource
         return {}, {}
 
-    def set_resource_limits(self, resource_backend_id: str, limits: dict) -> None:
+    def set_resource_limits(
+        self, resource_backend_id: str, limits: dict, resource_uuid: str | None = None
+    ) -> None:
         """Mirror the resource's limits onto its keys as a metering backstop.
 
         Waldur stays the enforcement authority (report -> pause -> block); this only
@@ -2430,8 +2700,13 @@ class LiteLLMBackend(backends.BaseBackend):
         Each key's model list is brought in line with the offering's ``models`` in the
         same write (``_reconciled_models``): a model dropped from the offering stops
         being callable on the keys that had it, without an update from Waldur.
+
+        ``resource_uuid`` (from a core that sends it, ``takes_resource_uuid``) narrows
+        the keys to the ones stamped for this resource: two offerings on one proxy can
+        each hand out the same slug backend id, and Waldur's uniqueness check sees one
+        offering only.
         """
-        records = self._resource_keys(resource_backend_id)
+        records = self._resource_keys(resource_backend_id, self._uuid_hex(resource_uuid))
         self._write_key_budgets(
             resource_backend_id, records, self._resource_budget_limits(records, limits, None)
         )
@@ -2561,7 +2836,6 @@ class LiteLLMBackend(backends.BaseBackend):
         is what keeps a key minted before a limit change, or one re-minted by a
         rotation, carrying the resource's current backstop.
         """
-        del waldur_rest_client
         backend_id = waldur_resource.backend_id
         if not backend_id:
             return
@@ -2569,7 +2843,7 @@ class LiteLLMBackend(backends.BaseBackend):
         # resource whose limits were cleared gets its keys back to the offering
         # defaults. Skipping it would leave the removed caps in place indefinitely.
         limits = waldur_resource.limits.to_dict() if waldur_resource.limits else {}
-        records = self._resource_keys(backend_id)
+        records = self._claim_waldur_keys(waldur_resource, waldur_rest_client)
         self._write_key_budgets(
             backend_id,
             records,
@@ -2577,6 +2851,82 @@ class LiteLLMBackend(backends.BaseBackend):
                 records, limits, resource_spending_limits(waldur_resource)
             ),
         )
+
+    def _claim_waldur_keys(
+        self,
+        waldur_resource: WaldurResource,
+        waldur_rest_client: AuthenticatedClient,
+        *,
+        strict: bool = False,
+    ) -> dict:
+        """Stamp the resource's UUID on its unstamped keys, then return the keys it owns.
+
+        Keys minted before the ownership stamp carry no UUID, and those of an agent
+        older than the limit stamps carry no metadata at all -- the same as a key an
+        operator made by hand. Waldur is what tells them apart: an unstamped key in the
+        slot pattern whose alias Waldur holds for this resource is the resource's, and
+        gets the stamp. Waldur is asked only while such a key exists, so a migrated
+        proxy costs no extra call; a listing failure stamps nothing and is retried on
+        the next pass. ``strict`` raises it instead when a key with no plugin metadata
+        at all is left unclaimed: a terminate must not complete past keys it could not
+        tell apart, since nothing revokes them afterwards.
+        """
+        backend_id = str(waldur_resource.backend_id)
+        resource_uuid = str(self._uuid_hex(self._client_id(waldur_resource)))
+        slot = self._slot_keys(backend_id)
+        unstamped = [alias for alias, record in slot.items() if self._key_owner(record) is None]
+        if unstamped:
+            try:
+                held = {
+                    str(key.client_id)
+                    for key in marketplace_resource_api_keys_list.sync_all(
+                        client=waldur_rest_client,
+                        resource_uuid=resource_uuid,  # type: ignore[arg-type]
+                    )
+                    if key.client_id and key.state != ResourceApiKeyState.DELETED
+                }
+            except Exception as exc:
+                bare = [alias for alias in unstamped if not self._owns(slot[alias], None)]
+                if strict and bare:
+                    msg = (
+                        f"Unable to list the API keys of resource {resource_uuid} to tell "
+                        f"whether {len(bare)} unstamped key(s) are its own"
+                    )
+                    raise LiteLLMBackendError(msg) from exc
+                logger.exception(
+                    "Unable to list the API keys of resource %s; its unstamped keys stay "
+                    "unstamped until the next pass",
+                    resource_uuid,
+                )
+                held = set()
+            claimed = set(unstamped) & held
+            for alias in sorted(claimed):
+                slot[alias] = self._stamp_key_owner(alias, slot[alias], resource_uuid)
+        else:
+            claimed = set()
+        # A key Waldur holds is the resource's whether or not its stamp was written: a
+        # failed write must not leave it out of this pass, least of all a terminate's.
+        return {
+            alias: record
+            for alias, record in slot.items()
+            if alias in claimed or self._owns(record, resource_uuid)
+        }
+
+    def _stamp_key_owner(self, alias: str, record: dict, resource_uuid: str) -> dict:
+        """Write the ownership stamp onto an existing key; return the record as stamped."""
+        token = self._token(record)
+        if not token:
+            return record
+        try:
+            with _KEY_METADATA_LOCK:
+                metadata = self._current_metadata(token, record)
+                metadata[META_KEY_RESOURCE] = resource_uuid
+                self.litellm_client.update_key(token, {"metadata": metadata})
+        except BackendError:
+            logger.exception("Unable to stamp key %s with its resource %s", alias, resource_uuid)
+            return record
+        logger.info("Stamped LiteLLM key %s with its resource %s", alias, resource_uuid)
+        return {**record, "metadata": metadata}
 
     def get_resource_metadata(self, resource_backend_id: str) -> dict:
         """Report whether any of the resource's keys is currently serving."""
@@ -3588,7 +3938,9 @@ class LiteLLMBackend(backends.BaseBackend):
         backend_id = waldur_resource.backend_id
         if not backend_id:
             return
-        records = self._resource_keys(backend_id)
+        records = self._resource_keys(
+            backend_id, self._uuid_hex(self._client_id(waldur_resource))
+        )
         chosen = self._chat_key_choice(assignments, records)
         # Read from Waldur rather than off the keys: the status sync that blocks the
         # keys of a newly paused resource runs after this in the same pass.

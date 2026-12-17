@@ -144,13 +144,14 @@ class LiteLLMBackendSettingsSchema(CommonBackendSettingsSchema):
         default=None, description="Per-request timeout in seconds (default 30)"
     )
     resource_backend_id_source: Literal["slug", "uuid"] = Field(
-        default="slug",
+        default="uuid",
         description=(
             "What a new resource's backend id, and so its key aliases "
-            "'<backend_id>-<n>', derive from. 'slug' (default): allocation_prefix plus "
-            "the user-chosen resource slug, which can collide with hand-made keys on a "
-            "shared proxy. 'uuid': the resource UUID hex, which cannot. Existing "
-            "resources keep the backend id they were provisioned with"
+            "'<backend_id>-<n>', derive from. 'uuid' (default): the resource UUID hex, "
+            "which no hand-made key shares. 'slug': allocation_prefix plus the "
+            "user-chosen resource slug; a create whose slot pattern already holds keys "
+            "the plugin did not mint for it is refused. Existing resources keep the "
+            "backend id they were provisioned with"
         ),
     )
     ownership_retention_months: int | None = Field(
