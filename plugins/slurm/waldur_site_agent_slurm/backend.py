@@ -422,8 +422,8 @@ class SlurmBackend(backends.BaseBackend):
 
         if current_parent is None:
             logger.warning(
-                "sync_resource_project: project account %s not found in SLURM — creating "
-                "customer and project accounts",
+                "sync_resource_project: project account %s has no association in SLURM — "
+                "creating or restoring customer and project accounts",
                 project_backend_id,
             )
         else:
@@ -450,19 +450,36 @@ class SlurmBackend(backends.BaseBackend):
         # Wrap in try/except so a transient SLURM error does not propagate and mark
         # the resource ERRED — sync will retry on the next cycle.
         try:
-            self._create_backend_resource(
+            customer_created = self._create_backend_resource(
                 expected_customer_backend_id,
                 customer_name,
                 expected_customer_backend_id,
                 self._root_account,
             )
-            self._create_backend_resource(
+            if (
+                current_parent is None
+                and not customer_created
+                and self.client.get_account_parent(expected_customer_backend_id) is None
+            ):
+                # The project account is about to get an association under the
+                # customer, which needs the customer's own association on this
+                # cluster: restore it too if only the account record survived.
+                self._restore_missing_association(
+                    expected_customer_backend_id, self._root_account
+                )
+            project_created = self._create_backend_resource(
                 project_backend_id,
                 project_name,
                 project_backend_id,
                 expected_customer_backend_id,
             )
-            self.client.set_account_parent(project_backend_id, expected_customer_backend_id)
+            if current_parent is not None:
+                self.client.set_account_parent(project_backend_id, expected_customer_backend_id)
+            elif not project_created:
+                # `show account` has the record but `show assoc` has no row for
+                # it: `modify ... set parent=` would only print "Nothing
+                # modified", so add the association back instead.
+                self._restore_missing_association(project_backend_id, expected_customer_backend_id)
         except BackendError:
             logger.exception(
                 "sync_resource_project: failed to create/reparent project account %s under %s",
@@ -496,10 +513,57 @@ class SlurmBackend(backends.BaseBackend):
                 expected_customer_backend_id,
             )
 
-        self._reparent_resource_account_if_stale(waldur_resource.backend_id, project_backend_id)
+        self._reparent_resource_account_if_stale(waldur_resource, project_backend_id)
+
+    def _restore_missing_association(self, account: str, parent: str) -> bool:
+        """Add back the account-level association of an account record that has none.
+
+        Only for accounts below the cluster root: for them a ``None`` from
+        ``get_account_parent`` means ``show assoc`` has no account-level row.
+
+        Without ``cluster_name`` neither the lookup nor ``add account`` is
+        scoped to a cluster, so on an accounting database shared by several
+        clusters the restore could add associations on the wrong ones: it is
+        skipped there. Returns True when the association was added.
+        """
+        if not getattr(self.client, "cluster_name", None):
+            clusters = self.client.list_clusters()
+            if len(clusters) > 1:
+                logger.warning(
+                    "sync_resource_project: account %s has no association, but it is not "
+                    "restored: cluster_name is not set and SLURM knows several clusters (%s)",
+                    account,
+                    ", ".join(clusters),
+                )
+                return False
+        logger.warning(
+            "sync_resource_project: account %s exists but has no association on "
+            "this cluster — re-adding it under %s",
+            account,
+            parent,
+        )
+        self.client.add_account_association(account, parent)
+        return True
+
+    def _restore_allocation_settings(self, waldur_resource: WaldurResource) -> None:
+        """Re-apply what an allocation account loses together with its association.
+
+        Limits (GrpTRESMins on the account) and the QoS attachment live on the
+        association, and nothing else re-applies them: limits are only written
+        on create and on limit-change orders. Without this, a restored
+        allocation would run with no usage cap. The QoS itself is
+        cluster-independent and survives, so it is only re-attached, and its
+        RawUsage is never reset here: the consumed budget must be kept.
+        """
+        resource_backend_id = waldur_resource.backend_id
+        if self._qos_config.get("enabled"):
+            self._create_account_qos(resource_backend_id)
+            self._attach_account_qos(resource_backend_id)
+        self._qos_created_this_cycle = False
+        self._setup_resource_limits(resource_backend_id, waldur_resource)
 
     def _reparent_resource_account_if_stale(
-        self, resource_backend_id: str, project_backend_id: str
+        self, waldur_resource: WaldurResource, project_backend_id: str
     ) -> None:
         """Safety net: reparent a resource account only if it's genuinely out of sync.
 
@@ -510,6 +574,7 @@ class SlurmBackend(backends.BaseBackend):
         modified", exit 1), which would otherwise spam misleading failure logs for
         the common no-op case.
         """
+        resource_backend_id = waldur_resource.backend_id
         try:
             resource_parent = self.client.get_account_parent(resource_backend_id)
         except BackendError:
@@ -527,15 +592,25 @@ class SlurmBackend(backends.BaseBackend):
             )
             return
 
-        logger.info(
-            "sync_resource_project: resource account %s has parent %r but expects %s "
-            "— reparenting",
-            resource_backend_id,
-            resource_parent,
-            project_backend_id,
-        )
         try:
-            self.client.set_account_parent(resource_backend_id, project_backend_id)
+            if resource_parent is None:
+                if self.client.get_resource(resource_backend_id) is None:
+                    logger.warning(
+                        "sync_resource_project: resource account %s not found in SLURM",
+                        resource_backend_id,
+                    )
+                    return
+                if self._restore_missing_association(resource_backend_id, project_backend_id):
+                    self._restore_allocation_settings(waldur_resource)
+            else:
+                logger.info(
+                    "sync_resource_project: resource account %s has parent %r but expects "
+                    "%s — reparenting",
+                    resource_backend_id,
+                    resource_parent,
+                    project_backend_id,
+                )
+                self.client.set_account_parent(resource_backend_id, project_backend_id)
         except BackendError:
             logger.exception(
                 "sync_resource_project: failed to reparent resource account %s under %s",
