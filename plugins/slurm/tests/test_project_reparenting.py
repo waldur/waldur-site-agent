@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime, timezone
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from waldur_api_client.models import ResourceState
@@ -198,17 +198,30 @@ class TestSetAccountParent:
         assert "hpc_org-b" in cmd
 
 
+class TestAddAccountAssociation:
+    """Unit tests for SlurmClient.add_account_association()."""
+
+    def test_issues_add_account_with_parent_and_cluster(self):
+        client = SlurmClient({}, slurm_bin_path="", cluster_name="sofia")
+        with patch.object(client, "execute_command", return_value="") as mock_exec:
+            client.add_account_association("T1CD-proj", "hpc_org-b")
+
+        command = mock_exec.call_args.args[0]
+        assert command[-4:] == ["account", "T1CD-proj", "parent=hpc_org-b", "cluster=sofia"]
+        assert command[-5] == "add"
+
+
 class TestSyncResourceProject:
     """Tests for SlurmBackend.sync_resource_project()."""
 
     def test_reparents_project_and_resource_when_both_stale(self):
         backend = _make_backend()
         # Calls: (1) project pre-check stale, (2) project post-verify correct,
-        # (3) resource pre-check dangling, (4) resource post-verify correct.
+        # (3) resource pre-check stale, (4) resource post-verify correct.
         backend.client.get_account_parent.side_effect = [
             "hpc_org-a",
             "hpc_org-b",
-            None,
+            "hpc_project-other",
             "hpc_project-alpha",
         ]
 
@@ -264,7 +277,7 @@ class TestSyncResourceProject:
 
         backend.client.set_account_parent.assert_not_called()
 
-    def test_creates_accounts_and_sets_parent_when_project_account_missing(self):
+    def test_creates_accounts_when_project_account_missing(self):
         backend = _make_backend()
         # Calls: (1) account missing, (2) post-verify project correct,
         # (3) resource pre-check already correct.
@@ -276,13 +289,16 @@ class TestSyncResourceProject:
             customer_name="Org B",
         )
 
-        with patch.object(backend, "_create_backend_resource") as mock_create:
+        with patch.object(backend, "_create_backend_resource", return_value=True) as mock_create:
             backend.sync_resource_project(waldur_resource)
 
         assert mock_create.call_count == 2
         mock_create.assert_any_call("hpc_org-b", "Org B", "hpc_org-b", "root")
         mock_create.assert_any_call("hpc_project-alpha", "Project Alpha", "hpc_project-alpha", "hpc_org-b")
-        backend.client.set_account_parent.assert_called_once_with("hpc_project-alpha", "hpc_org-b")
+        # `add account ... parent=` already placed it: a follow-up `modify ... set
+        # parent=` would only be a "Nothing modified" no-op.
+        backend.client.set_account_parent.assert_not_called()
+        backend.client.add_account_association.assert_not_called()
 
     def test_skipped_for_flat_hierarchy(self):
         backend = _make_backend(extra_settings={"parent_account": "flat-parent"})
@@ -370,7 +386,7 @@ class TestSyncResourceProject:
         backend.client.get_account_parent.side_effect = [
             "hpc_org-a",
             "hpc_org-a",
-            None,
+            "hpc_project-other",
             "hpc_project-alpha",
         ]
 
@@ -403,3 +419,167 @@ class TestSyncResourceProject:
         # When names are Unset, backend IDs are used as the description fallback.
         mock_create.assert_any_call("hpc_org-b", "hpc_org-b", "hpc_org-b", "root")
         mock_create.assert_any_call("hpc_project-alpha", "hpc_project-alpha", "hpc_project-alpha", "hpc_org-b")
+
+
+class TestSyncResourceProjectMissingAssociation:
+    """The account record exists, but ``show assoc`` has no account-level row for it.
+
+    ``modify account ... set parent=`` only edits existing associations, so it
+    prints "Nothing modified" here and the sync looped forever (GitHub
+    waldur/waldur-site-agent#31). The association has to be added back instead.
+    """
+
+    def test_restores_project_association(self):
+        backend = _make_backend()
+        # Calls: (1) project pre-check: no association, (2) customer check: fine,
+        # (3) project post-verify, (4) resource pre-check already correct.
+        backend.client.get_account_parent.side_effect = [
+            None,
+            "root",
+            "hpc_org-b",
+            "hpc_project-alpha",
+        ]
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        backend.client.add_account_association.assert_called_once_with(
+            "hpc_project-alpha", "hpc_org-b"
+        )
+        backend.client.set_account_parent.assert_not_called()
+
+    def test_restores_customer_association_before_project(self):
+        backend = _make_backend()
+        backend.client.get_account_parent.side_effect = [
+            None,
+            None,
+            "hpc_org-b",
+            "hpc_project-alpha",
+        ]
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        assert backend.client.add_account_association.call_args_list == [
+            call("hpc_org-b", "root"),
+            call("hpc_project-alpha", "hpc_org-b"),
+        ]
+        backend.client.set_account_parent.assert_not_called()
+
+    def test_restores_resource_account_association(self):
+        backend = _make_backend()
+        # Calls: (1) project stale, (2) project post-verify correct,
+        # (3) resource pre-check: no association, (4) resource post-verify.
+        backend.client.get_account_parent.side_effect = [
+            "hpc_org-a",
+            "hpc_org-b",
+            None,
+            "hpc_project-alpha",
+        ]
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        backend.client.set_account_parent.assert_called_once_with("hpc_project-alpha", "hpc_org-b")
+        backend.client.add_account_association.assert_called_once_with(
+            "hpc_test-alloc", "hpc_project-alpha"
+        )
+        # The limits went away with the association: re-applied (50 k-Hours * 60000).
+        backend.client.set_resource_limits.assert_called_once_with(
+            "hpc_test-alloc", {"cpu": 50 * 60000}
+        )
+
+    def test_restored_resource_account_gets_qos_back_without_resetting_usage(self):
+        backend = _make_backend(
+            extra_settings={
+                "qos_management": {
+                    "enabled": True,
+                    "skip_qos_swap": True,
+                    "apply_limits_to_qos": True,
+                }
+            }
+        )
+        backend.client.get_account_parent.side_effect = [
+            "hpc_org-a",
+            "hpc_org-b",
+            None,
+            "hpc_project-alpha",
+        ]
+        backend.client.qos_exists.return_value = True
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        backend.client.create_qos.assert_not_called()
+        backend.client.add_account_qos.assert_any_call("hpc_test-alloc", "hpc_test-alloc")
+        backend.client.set_account_default_qos.assert_called_once_with(
+            "hpc_test-alloc", "hpc_test-alloc"
+        )
+        backend.client.set_qos_grp_tres_mins.assert_called_once()
+        assert backend.client.set_qos_grp_tres_mins.call_args.args[0] == "hpc_test-alloc"
+        backend.client.reset_qos_raw_usage.assert_not_called()
+        backend.client.set_resource_limits.assert_not_called()
+
+    def test_restore_skipped_without_cluster_name_on_multi_cluster_db(self):
+        backend = _make_backend()
+        backend.client.cluster_name = None
+        backend.client.list_clusters.return_value = ["sofia", "other"]
+        backend.client.get_account_parent.side_effect = [
+            None,
+            "root",
+            None,
+            "hpc_project-alpha",
+        ]
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        backend.client.add_account_association.assert_not_called()
+        backend.client.set_account_parent.assert_not_called()
+
+    def test_restore_without_cluster_name_on_single_cluster_db(self):
+        backend = _make_backend()
+        backend.client.cluster_name = None
+        backend.client.list_clusters.return_value = ["sofia"]
+        backend.client.get_account_parent.side_effect = [
+            None,
+            "root",
+            "hpc_org-b",
+            "hpc_project-alpha",
+        ]
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        backend.client.add_account_association.assert_called_once_with(
+            "hpc_project-alpha", "hpc_org-b"
+        )
+
+    def test_cluster_name_set_skips_cluster_count_check(self):
+        backend = _make_backend()
+        backend.client.cluster_name = "sofia"
+        backend.client.get_account_parent.side_effect = [
+            None,
+            "root",
+            "hpc_org-b",
+            "hpc_project-alpha",
+        ]
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        backend.client.list_clusters.assert_not_called()
+        backend.client.add_account_association.assert_called_once_with(
+            "hpc_project-alpha", "hpc_org-b"
+        )
+
+    def test_leaves_absent_resource_account_alone(self):
+        backend = _make_backend()
+        backend.client.get_account_parent.side_effect = ["hpc_org-a", "hpc_org-b", None]
+        backend.client.get_resource.return_value = None
+
+        with patch.object(backend, "_create_backend_resource", return_value=False):
+            backend.sync_resource_project(_make_waldur_resource())
+
+        backend.client.set_account_parent.assert_called_once_with("hpc_project-alpha", "hpc_org-b")
+        backend.client.add_account_association.assert_not_called()

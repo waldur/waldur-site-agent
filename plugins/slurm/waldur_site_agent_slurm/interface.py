@@ -55,6 +55,17 @@ class SlurmClientInterface(clients.BaseClient, abc.ABC):
     def set_account_parent(self, account: str, new_parent: str) -> str:
         """Reparent a SLURM account under new_parent."""
 
+    def add_account_association(self, account: str, parent: str) -> str:
+        """Re-create the missing account-level association of an existing account.
+
+        Not abstract, so out-of-tree clients keep working. The default
+        delegates to ``set_account_parent``, which is enough for clients whose
+        parent update creates the association when it is missing (as the
+        slurmrestd client's association POST does). ``SlurmClient`` overrides
+        it, because ``sacctmgr modify`` cannot create an association.
+        """
+        return self.set_account_parent(account, parent)
+
     @abc.abstractmethod
     def delete_all_users_from_account(self, name: str) -> str:
         """Drop all the users from the account."""

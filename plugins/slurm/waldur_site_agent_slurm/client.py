@@ -186,6 +186,17 @@ class SlurmClient(SlurmClientInterface):
             ["modify", "account", "where", f"name={account}", "set", f"parent={new_parent}"]
         )
 
+    def add_account_association(self, account: str, parent: str) -> str:
+        """Re-create the account-level association of an existing account under parent.
+
+        An account record can outlive its association on this cluster (``show
+        account`` lists it, ``show assoc`` returns nothing). ``modify account ...
+        set parent=`` only edits existing associations, so it prints "Nothing
+        modified" there; ``add account`` with a parent (and the cluster filter)
+        adds the missing association and leaves the account record as it is.
+        """
+        return self._execute_command(["add", "account", account, f"parent={parent}"])
+
     def delete_all_users_from_account(self, name: str) -> str:
         """Drop all the users from the account based on the account name.
 
