@@ -97,7 +97,7 @@ from waldur_api_client.models.update_offering_component_request import (
 )
 from waldur_api_client.models.user_me import UserMe
 from waldur_api_client.models.username_generation_policy_enum import UsernameGenerationPolicyEnum
-from waldur_api_client.types import UNSET, Unset
+from waldur_api_client.types import UNSET, Response, Unset
 
 from waldur_site_agent.backend import (
     DEFAULT_RESOURCE_KEY_COUNT,
@@ -906,16 +906,30 @@ _OPTIONAL_COMPONENT_FIELDS = (
 )
 
 
-def _build_component_kwargs(component_info: dict) -> dict:
+def _build_component_kwargs(component_info: dict, component_type: str = "") -> dict:
     """Extract optional OfferingComponentRequest fields from component config.
 
     Args:
         component_info: Dictionary of component configuration values
+        component_type: Component the values belong to, for the log
 
     Returns:
         Dictionary of kwargs to pass to OfferingComponentRequest/UpdateOfferingComponentRequest
     """
     kwargs = {}
+    # Waldur stores unit_factor as an integer and refuses a fraction, which would lose the
+    # whole component's update; such a value stays in the agent and Waldur keeps its own.
+    unit_factor = component_info.get("unit_factor")
+    if unit_factor is not None:
+        if float(unit_factor).is_integer():
+            kwargs["unit_factor"] = int(unit_factor)
+        else:
+            logger.warning(
+                "Component %s: unit_factor %s is not a whole number, which Waldur cannot store; "
+                "it is not sent and Waldur keeps its own value",
+                component_type,
+                unit_factor,
+            )
     for field in _OPTIONAL_COMPONENT_FIELDS:
         if field in component_info and component_info[field] is not None:
             value = component_info[field]
@@ -939,6 +953,28 @@ def _get_limit_period_enum(
     if isinstance(value, LimitPeriodEnum):
         return value
     return LimitPeriodEnum(value)
+
+
+# Where Waldur's answer to a failed component write is cut in the log.
+_MAX_REFUSAL_DETAIL = 300
+
+
+def _log_refused_component_write(
+    response: Response, action: str, component_type: str, offering_name: str
+) -> None:
+    """Warn when Waldur answers a component write with an error; the client does not raise."""
+    status = int(response.status_code)
+    if status < HTTPStatus.BAD_REQUEST:
+        return
+    detail = response.content.decode(errors="replace")[:_MAX_REFUSAL_DETAIL]
+    logger.warning(
+        "Could not %s component %s of offering %s: Waldur answered HTTP %s: %s",
+        action,
+        component_type,
+        offering_name,
+        status,
+        detail,
+    )
 
 
 def load_components_to_waldur(
@@ -977,7 +1013,7 @@ def load_components_to_waldur(
             limit_amount = component_info.get("limit")
             accounting_type = component_info["accounting_type"]
             label = component_info["label"]
-            extra_kwargs = _build_component_kwargs(component_info)
+            extra_kwargs = _build_component_kwargs(component_info, component_type)
 
             if component_type in waldur_offering_components:
                 existing_component = waldur_offering_components[component_type]
@@ -1001,11 +1037,12 @@ def load_components_to_waldur(
                     limit_amount=limit_amount,
                     **extra_kwargs,
                 )
-                marketplace_provider_offerings_update_offering_component.sync_detailed(
+                response = marketplace_provider_offerings_update_offering_component.sync_detailed(
                     client=waldur_rest_client,
                     uuid=offering_uuid,
                     body=component_update_body,
                 )
+                _log_refused_component_write(response, "update", component_type, offering_name)
             else:
                 logger.info(
                     "Creating offering component %s with type %s and limit %s %s.",
@@ -1022,9 +1059,10 @@ def load_components_to_waldur(
                     limit_amount=limit_amount,
                     **extra_kwargs,
                 )
-                marketplace_provider_offerings_create_offering_component.sync_detailed(
+                response = marketplace_provider_offerings_create_offering_component.sync_detailed(
                     client=waldur_rest_client, uuid=offering_uuid, body=component
                 )
+                _log_refused_component_write(response, "create", component_type, offering_name)
         except Exception as e:
             logger.info(
                 "Unable to create or update a component %s for offering %s (%s):",

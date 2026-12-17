@@ -1,5 +1,6 @@
 """Tests for load_components_to_waldur and _build_component_kwargs."""
 
+from http import HTTPStatus
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -62,7 +63,6 @@ class TestBuildComponentKwargs:
     def test_ignores_non_api_fields(self):
         component_info = {
             "measured_unit": "Hours",
-            "unit_factor": 1.0,
             "accounting_type": "usage",
             "label": "CPU",
             "limit": 1000,
@@ -430,3 +430,140 @@ class TestLoadComponentsToWaldurUpdate:
         body = mock_create.sync_detailed.call_args.kwargs["body"]
         assert isinstance(body, OfferingComponentRequest)
         assert body.limit_period is UNSET
+
+
+_UTILS = "waldur_site_agent.common.utils."
+
+
+class TestUnitFactorSync:
+    """unit_factor reaches Waldur as the integer it stores, and only when the file sets it."""
+
+    def test_whole_float_is_sent_as_int(self):
+        result = _build_component_kwargs({"unit_factor": 60000.0}, "cpu")
+        assert result == {"unit_factor": 60000}
+        assert isinstance(result["unit_factor"], int)
+
+    @patch(_UTILS + "logger")
+    def test_fraction_is_left_out_with_a_warning(self, mock_logger):
+        result = _build_component_kwargs({"unit_factor": 0.5, "max_value": 10}, "storage")
+        assert result == {"max_value": 10}
+        mock_logger.warning.assert_called_once()
+        assert mock_logger.warning.call_args.args[1:] == ("storage", 0.5)
+
+    @patch(_UTILS + "marketplace_provider_offerings_create_offering_component")
+    @patch(_UTILS + "marketplace_provider_offerings_retrieve")
+    def test_create_sends_declared_unit_factor(self, mock_retrieve, mock_create):
+        mock_retrieve.sync.return_value = _make_offering_mock([])
+        components = {
+            "cpu": BackendComponent(
+                measured_unit="k-Hours",
+                accounting_type=AccountingType.LIMIT,
+                label="CPU",
+                unit_factor=60000,
+            ),
+        }
+
+        load_components_to_waldur(MagicMock(), "offering-uuid", "Test Offering", components)
+
+        body = mock_create.sync_detailed.call_args.kwargs["body"]
+        assert body.to_dict()["unit_factor"] == 60000
+
+    @patch(_UTILS + "marketplace_provider_offerings_update_offering_component")
+    @patch(_UTILS + "marketplace_provider_offerings_retrieve")
+    def test_update_sends_declared_unit_factor(self, mock_retrieve, mock_update):
+        mock_retrieve.sync.return_value = _make_offering_mock([_make_existing_component("mem")])
+        components = {
+            "mem": BackendComponent(
+                measured_unit="gb-Hours",
+                accounting_type=AccountingType.LIMIT,
+                label="Memory",
+                unit_factor=61440.0,
+            ),
+        }
+
+        load_components_to_waldur(MagicMock(), "offering-uuid", "Test Offering", components)
+
+        body = mock_update.sync_detailed.call_args.kwargs["body"]
+        assert body.to_dict()["unit_factor"] == 61440
+
+    @patch(_UTILS + "marketplace_provider_offerings_update_offering_component")
+    @patch(_UTILS + "marketplace_provider_offerings_retrieve")
+    def test_update_without_declared_unit_factor_leaves_waldur_value(
+        self, mock_retrieve, mock_update
+    ):
+        mock_retrieve.sync.return_value = _make_offering_mock([_make_existing_component("cpu")])
+        components = {
+            "cpu": BackendComponent(
+                measured_unit="k-Hours", accounting_type=AccountingType.LIMIT, label="CPU"
+            ),
+        }
+
+        load_components_to_waldur(MagicMock(), "offering-uuid", "Test Offering", components)
+
+        body = mock_update.sync_detailed.call_args.kwargs["body"]
+        assert body.unit_factor is UNSET
+        assert "unit_factor" not in body.to_dict()
+
+
+class TestRefusedComponentWrites:
+    """A component write Waldur refuses is logged; the client does not raise on it."""
+
+    @patch(_UTILS + "logger")
+    @patch(_UTILS + "marketplace_provider_offerings_create_offering_component")
+    @patch(_UTILS + "marketplace_provider_offerings_retrieve")
+    def test_refused_create_is_logged(self, mock_retrieve, mock_create, mock_logger):
+        mock_retrieve.sync.return_value = _make_offering_mock([])
+        mock_create.sync_detailed.return_value = MagicMock(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content=b'{"min_value": ["Ensure that there are no more than 2 decimal places."]}',
+        )
+        components = {
+            "storage": BackendComponent(
+                measured_unit="TB", accounting_type=AccountingType.LIMIT, label="Storage"
+            ),
+        }
+
+        load_components_to_waldur(MagicMock(), "offering-uuid", "Test Offering", components)
+
+        mock_logger.warning.assert_called_once()
+        args = mock_logger.warning.call_args.args
+        assert args[1:5] == ("create", "storage", "Test Offering", 400)
+        assert "no more than 2 decimal places" in args[5]
+
+    @patch(_UTILS + "logger")
+    @patch(_UTILS + "marketplace_provider_offerings_update_offering_component")
+    @patch(_UTILS + "marketplace_provider_offerings_retrieve")
+    def test_refused_update_is_logged(self, mock_retrieve, mock_update, mock_logger):
+        mock_retrieve.sync.return_value = _make_offering_mock([_make_existing_component("cpu")])
+        mock_update.sync_detailed.return_value = MagicMock(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content=b'{"unit_factor": ["A valid integer is required."]}',
+        )
+        components = {
+            "cpu": BackendComponent(
+                measured_unit="k-Hours", accounting_type=AccountingType.LIMIT, label="CPU"
+            ),
+        }
+
+        load_components_to_waldur(MagicMock(), "offering-uuid", "Test Offering", components)
+
+        mock_logger.warning.assert_called_once()
+        args = mock_logger.warning.call_args.args
+        assert args[1:5] == ("update", "cpu", "Test Offering", 400)
+        assert "A valid integer is required" in args[5]
+
+    @patch(_UTILS + "logger")
+    @patch(_UTILS + "marketplace_provider_offerings_update_offering_component")
+    @patch(_UTILS + "marketplace_provider_offerings_retrieve")
+    def test_accepted_update_logs_no_warning(self, mock_retrieve, mock_update, mock_logger):
+        mock_retrieve.sync.return_value = _make_offering_mock([_make_existing_component("cpu")])
+        mock_update.sync_detailed.return_value = MagicMock(status_code=HTTPStatus.OK, content=b"")
+        components = {
+            "cpu": BackendComponent(
+                measured_unit="k-Hours", accounting_type=AccountingType.LIMIT, label="CPU"
+            ),
+        }
+
+        load_components_to_waldur(MagicMock(), "offering-uuid", "Test Offering", components)
+
+        mock_logger.warning.assert_not_called()
