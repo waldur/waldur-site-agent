@@ -9,7 +9,13 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from waldur_site_agent.common.structures import AccountingType, BackendComponent, LogShippingConfig, Offering
+from waldur_site_agent.common.structures import (
+    AccountingType,
+    BackendComponent,
+    LogShippingConfig,
+    Offering,
+    parse_offering,
+)
 from waldur_site_agent.common.utils import load_configuration
 
 
@@ -332,3 +338,55 @@ class TestGlobalLogShippingConfig(unittest.TestCase):
             assert ls.buffer_size_mb == 2
         finally:
             Path(config_file_path).unlink()
+
+
+class TestBackendSettingsWhitespace:
+    """Surrounding whitespace in backend settings is trimmed before any plugin reads them."""
+
+    BASE_FIELDS: ClassVar[dict] = {
+        "name": "Test",
+        "waldur_api_url": "http://localhost:8081/api/",
+        "waldur_api_token": "token",
+        "waldur_offering_uuid": "12345678-1234-1234-1234-123456789abc",
+        "backend_type": "test-backend",
+    }
+
+    def test_strings_are_trimmed_at_every_depth(self, caplog):
+        """A pasted trailing space became part of a host name and failed DNS."""
+        offering = parse_offering(
+            {
+                **self.BASE_FIELDS,
+                "backend_settings": {
+                    "s3_endpoint": "https://s3.example.org ",
+                    "admin_secret_key": "\tsecret-value\n",
+                    "nested": {"url": " https://nested.example.org"},
+                    "hosts": ["a.example.org ", "b.example.org"],
+                    "timeout": 30,
+                    "verify_ssl": False,
+                    "clean": "unchanged",
+                },
+            }
+        )
+
+        assert offering.backend_settings == {
+            "s3_endpoint": "https://s3.example.org",
+            "admin_secret_key": "secret-value",
+            "nested": {"url": "https://nested.example.org"},
+            "hosts": ["a.example.org", "b.example.org"],
+            "timeout": 30,
+            "verify_ssl": False,
+            "clean": "unchanged",
+        }
+        assert "backend_settings.s3_endpoint" in caplog.text
+        assert "backend_settings.admin_secret_key" in caplog.text
+        assert "backend_settings.nested.url" in caplog.text
+        assert "backend_settings.hosts[0]" in caplog.text
+        assert "backend_settings.clean" not in caplog.text
+        # Paths only: a value, a secret among them, is never logged.
+        assert "secret-value" not in caplog.text
+
+    def test_clean_settings_log_nothing(self, caplog):
+        """Nothing to trim, nothing to warn about."""
+        parse_offering({**self.BASE_FIELDS, "backend_settings": {"url": "https://x.example.org"}})
+
+        assert "whitespace" not in caplog.text
