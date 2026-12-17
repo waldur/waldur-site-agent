@@ -92,3 +92,34 @@ class TestProperties:
             "gpu_hours",
             "storage_gb_hours",
         }
+
+
+class TestForwardPrecision:
+    """``decimal_places`` per target (or per component in passthrough)."""
+
+    def test_fraction_floors_and_warns_without_declaration(self, caplog):
+        mapper = ComponentMapper({"node": {"measured_unit": "Nodes"}})
+        with caplog.at_level("WARNING"):
+            assert mapper.convert_limits_to_target({"node": 2.75}) == {"node": 2}
+        assert any("requested 2.75" in r.getMessage() for r in caplog.records)
+
+    def test_passthrough_honours_component_precision(self, caplog):
+        mapper = ComponentMapper({"storage": {"measured_unit": "GB", "decimal_places": 2}})
+        with caplog.at_level("WARNING"):
+            assert mapper.convert_limits_to_target({"storage": 0.1}) == {"storage": 0.1}
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    def test_target_precision_applies_after_summing(self):
+        mapper = ComponentMapper(
+            {
+                "a": {"target_components": {"t": {"factor": 0.5, "decimal_places": 1}}},
+                "b": {"target_components": {"t": {"factor": 0.25, "decimal_places": 1}}},
+            }
+        )
+        # 0.5*0.3 + 0.25*0.6 = 0.3 exactly once summed; each part alone would floor.
+        assert mapper.convert_limits_to_target({"a": 0.3, "b": 0.6}) == {"t": 0.3}
+
+    def test_default_output_stays_int(self, components_with_conversion):
+        mapper = ComponentMapper(components_with_conversion)
+        result = mapper.convert_limits_to_target({"node_hours": 100})
+        assert all(isinstance(v, int) for v in result.values())

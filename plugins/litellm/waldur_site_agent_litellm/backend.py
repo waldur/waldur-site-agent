@@ -2414,9 +2414,9 @@ class LiteLLMBackend(backends.BaseBackend):
         The reporting side does not apply it either -- usage rows come back in the
         proxy's own units -- so both directions speak Waldur units and a limit can
         never end up measured differently from the usage it is compared against.
-        Honouring it here alone would produce exactly that mismatch. The base also
-        casts to ``int``, which is wrong for ``max_budget``: it is a float on the
-        proxy, and rounding a fractional budget down is a silent loss.
+        Honouring it here alone would produce exactly that mismatch. Nor is a
+        component's ``decimal_places`` applied: ``max_budget`` is a float on the
+        proxy, so a fractional budget is written as Waldur holds it.
 
         A key with limits of its own gets the tighter of its own and the resource's,
         field by field, and the resource's limits are stamped on every key so a key

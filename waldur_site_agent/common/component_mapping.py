@@ -13,7 +13,10 @@ separately, each with its own factor.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
+
+from waldur_site_agent.common.limit_precision import fit_limits
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,8 @@ class ComponentMapper:
         self._forward_map: dict[str, list[TargetMapping]] = {}
         self._reverse_map: dict[str, list[ReverseMapping]] = {}
         self._passthrough_components: set[str] = set()
+        # Decimals each target component can hold (default 0: integers).
+        self._target_precision: dict[str, int] = {}
 
         for source_comp, comp_config in backend_components.items():
             target_components = comp_config.get("target_components", {})
@@ -59,6 +64,7 @@ class ComponentMapper:
             if not target_components:
                 # Passthrough mode: same component name, factor 1.0
                 self._passthrough_components.add(source_comp)
+                self._target_precision[source_comp] = int(comp_config.get("decimal_places") or 0)
                 self._forward_map[source_comp] = [
                     TargetMapping(target_component=source_comp, factor=1.0)
                 ]
@@ -69,17 +75,25 @@ class ComponentMapper:
                 mappings = []
                 for target_comp, target_config in target_components.items():
                     factor = float(target_config.get("factor", 1.0))
+                    self._target_precision[target_comp] = int(
+                        target_config.get("decimal_places") or 0
+                    )
                     mappings.append(TargetMapping(target_component=target_comp, factor=factor))
                     self._reverse_map.setdefault(target_comp, []).append(
                         ReverseMapping(source_component=source_comp, factor=factor)
                     )
                 self._forward_map[source_comp] = mappings
 
-    def convert_limits_to_target(self, source_limits: dict[str, int]) -> dict[str, int]:
+    def convert_limits_to_target(
+        self, source_limits: Mapping[str, float]
+    ) -> dict[str, int | float]:
         """Convert source (Waldur) limits to target (backend) limits.
 
         For each source component, multiplies by each target's factor.
         If multiple sources map to the same target, contributions are summed.
+        Each sum is then floored to the target's ``decimal_places`` (the
+        component's own in passthrough mode; default 0, an integer), and a
+        value that loses part of itself is logged.
 
         Args:
             source_limits: Component-to-value mapping in Waldur units.
@@ -101,7 +115,7 @@ class ComponentMapper:
                 target_value = value * mapping.factor
                 target_limits[target_comp] = target_limits.get(target_comp, 0) + target_value
 
-        return {k: int(v) for k, v in target_limits.items()}
+        return fit_limits(target_limits, self._target_precision)
 
     def convert_usage_from_target(self, target_usage: dict[str, float]) -> dict[str, float]:
         """Convert target (backend) usage back to source (Waldur) usage.

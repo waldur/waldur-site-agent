@@ -2498,3 +2498,46 @@ class TestProjectEndDateSync:
         backend._pre_create_resource(resource)
 
         assert mock_client.find_or_create_project.call_args.kwargs["end_date"] is None
+
+
+class TestFractionalLimitsRoundTrip:
+    """A target with ``decimal_places`` carries a fraction to B and back to A."""
+
+    @pytest.fixture()
+    def fractional_backend(self, backend_settings, mock_client):
+        components = {
+            "storage": {
+                "measured_unit": "GB",
+                "unit_factor": 1,
+                "accounting_type": "limit",
+                "label": "Storage",
+                "target_components": {"storage": {"factor": 1.0, "decimal_places": 1}},
+            },
+        }
+        backend = WaldurBackend(backend_settings, components)
+        backend.client = mock_client
+        return backend
+
+    def test_fraction_reaches_b_and_reads_back_intact(self, fractional_backend, mock_client):
+        mock_client.get_resource_limits.return_value = {"storage": 0}
+        mock_client.create_update_order.return_value = ORDER_UUID
+
+        fractional_backend.set_resource_limits(str(RESOURCE_UUID), {"storage": 0.5})
+        assert mock_client.create_update_order.call_args.kwargs["limits"] == {"storage": 0.5}
+
+        mock_client.get_resource_limits.return_value = {"storage": 0.5}
+        assert fractional_backend.get_resource_limits(str(RESOURCE_UUID)) == {"storage": 0.5}
+
+    def test_fraction_already_on_b_skips_the_update_order(self, fractional_backend, mock_client):
+        mock_client.get_resource_limits.return_value = {"storage": 0.5}
+
+        assert fractional_backend.set_resource_limits(str(RESOURCE_UUID), {"storage": 0.5}) is None
+        mock_client.create_update_order.assert_not_called()
+
+    def test_whole_read_back_stays_int(self, backend, mock_client):
+        mock_client.get_resource_limits.return_value = {"cpu": 200.0}
+
+        limits = backend.get_resource_limits(str(RESOURCE_UUID))
+
+        assert limits == {"cpu": 200}
+        assert isinstance(limits["cpu"], int)

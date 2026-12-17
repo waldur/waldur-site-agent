@@ -605,6 +605,7 @@ Each source component can optionally define `target_components`:
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `factor` | No | `1.0` | Conversion factor (must be > 0). Target = source x factor |
+| `decimal_places` | No | `0` | Decimals Waldur B accepts for this target. A more precise limit is floored and logged |
 
 ## Usage
 

@@ -907,12 +907,13 @@ Generated from the code by `scripts/generate_reference_docs.py`; each key has it
 section below.
 
 <!-- BEGIN GENERATED: component-settings -->
-<!-- pyml disable-num-lines 23 line-length -->
+<!-- pyml disable-num-lines 24 line-length -->
 | Key | Type | Required | Default | Description |
 |---|---|---|---|---|
 | [`measured_unit`](#measured_unit) | `str` | yes | — | Unit of measurement (e.g., 'Hours', 'GB') |
 | [`unit_factor`](#unit_factor) | `float` | no | `1.0` | Factor for conversion to backend units |
 | [`unit_factor_reporting`](#unit_factor_reporting) | `float` | no | — | Factor for unit conversion in reporting mode. Falls back to unit_factor if not set. |
+| [`decimal_places`](#decimal_places) | `int` | no | `0` | Decimal places the backend can hold for a limit, after unit_factor; a more precise limit is floored and logged. 0 means integers. |
 | [`accounting_type`](#accounting_type) | `usage \| limit \| one` | yes | — | Component accounting type |
 | [`label`](#label) | `str` | yes | — | Human-readable label for display |
 | [`limit`](#limit) | `float` | no | — | Component limit value |
@@ -955,6 +956,41 @@ section below.
 - **Description**: Factor used instead of `unit_factor` when converting backend usage back to
   Waldur units, falling back to `unit_factor` when unset. Only the CSCS DWDI reporting backends
   read it; every other backend uses `unit_factor` for both directions.
+
+#### `decimal_places`
+
+- **Type**: Integer, `>= 0`
+- **Default**: `0`
+- **Description**: How many decimal places the backend can hold for a limit of this component,
+  counted on the backend value (after `unit_factor`). A limit with more decimals is floored, never
+  rounded up, and the agent logs a warning with the requested and applied values. The default
+  keeps limits whole, as before the setting existed.
+- **Where it applies**: the base `set_resource_limits`, used by the backends that do not convert
+  limits themselves (azure, ceph-s3, gitlab-pipeline, moab, rancher-kc-crd among them), and
+  `ComponentMapper`, used by the Waldur federation plugin; under `target_components` it is set per
+  target. SLURM always holds whole TRES-minutes and ignores it, but logs the same warning when a
+  limit is floored. Backends with their own `set_resource_limits` (rancher, k8s-ut-namespace,
+  opennebula, litellm, okd, nextcloud and others) do not read it. Nor does any plugin's
+  create-time limit collection (`_collect_resource_limits`), so on those backends a component
+  may be created whole and updated as a fraction.
+- **What Waldur sees**: SLURM and the Waldur federation plugin read limits back as the backend
+  holds them, a fraction included, and the limits sync writes that to Waldur. A limit set on the
+  backend by hand that is finer than the Waldur component allows is floored by Waldur and sent
+  again on every sync.
+- **Not Waldur's `limit_decimal_places`**: that one says what a customer may order; this one says
+  what this deployment's backend can hold. Waldur can allow 0.1 on a component that a backend here
+  can only hold as an integer, and the warning is how that shows.
+- **Example**: a storage quota in GB that the backend accepts as a decimal:
+
+  ```yaml
+  backend_components:
+    storage:
+      measured_unit: "GB"
+      unit_factor: 1
+      decimal_places: 2   # 0.1 GB reaches the backend as 0.1, not 0
+      accounting_type: "limit"
+      label: "Storage"
+  ```
 
 #### `accounting_type`
 

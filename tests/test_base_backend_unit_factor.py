@@ -77,3 +77,39 @@ class TestSetResourceLimitsUnitFactor:
         backend = self._make_backend({"cpu": {"unit_factor": 60}})
         backend.set_resource_limits("res-1", {})
         backend.client.set_resource_limits.assert_called_once_with("res-1", {})
+
+
+class TestSetResourceLimitsPrecision:
+    """A component's ``decimal_places`` decides what survives the conversion."""
+
+    def _make_backend(self, components):
+        backend = ConcreteBackend(backend_settings={}, backend_components=components)
+        backend.client = MagicMock()
+        return backend
+
+    def test_fraction_with_precision_declared_reaches_backend_intact(self, caplog):
+        backend = self._make_backend({"storage": {"unit_factor": 1, "decimal_places": 2}})
+        with caplog.at_level("WARNING"):
+            backend.set_resource_limits("res-1", {"storage": 0.1})
+        backend.client.set_resource_limits.assert_called_once_with("res-1", {"storage": 0.1})
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    def test_fraction_without_declaration_floors_and_warns(self, caplog):
+        backend = self._make_backend({"storage": {"unit_factor": 1}})
+        with caplog.at_level("WARNING"):
+            backend.set_resource_limits("res-1", {"storage": 0.1})
+        backend.client.set_resource_limits.assert_called_once_with("res-1", {"storage": 0})
+        [record] = [r for r in caplog.records if r.levelname == "WARNING"]
+        message = record.getMessage()
+        assert "storage" in message
+        assert "requested 0.1" in message
+        assert "applied 0" in message
+
+    def test_whole_limits_stay_int_and_silent(self, caplog):
+        backend = self._make_backend({"cpu": {"unit_factor": 60}})
+        with caplog.at_level("WARNING"):
+            backend.set_resource_limits("res-1", {"cpu": 0.1})
+        sent = backend.client.set_resource_limits.call_args.args[1]
+        assert sent == {"cpu": 6}
+        assert isinstance(sent["cpu"], int)
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
