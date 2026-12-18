@@ -6,7 +6,8 @@ it writes to the log, and when the liveness check fails so that a restart takes 
 
 The behaviour and timings below were measured against RabbitMQ 4.4.1 (and 3.13 for the error
 texts) in a three-node cluster behind a load balancer, with Waldur Mastermind registering the
-queues.
+queues. Those measurements were taken while Waldur still created classic queues; what changed with
+the move to quorum queues is described where it applies.
 
 ## How event mode is wired
 
@@ -16,20 +17,30 @@ queues.
   (`stomp_ws_host`, default path `/rmqws-stomp`).
 - Waldur answers with the queue and a RabbitMQ user for the agent. The agent logs in as that user
   with its Waldur API token as the password.
-- Waldur creates a **classic, durable** queue with:
+- Waldur creates a **quorum** queue with:
 
   | Argument | Value | Consequence |
   |---|---|---|
+  | `x-queue-type` | `quorum` | The queue is replicated across the cluster's nodes |
   | `x-message-ttl` | 1 hour | A message nobody consumes within an hour expires |
   | `x-max-length` | 10 000 | Beyond that, new messages are refused |
-  | `x-overflow` | `reject-publish-dlx` | Refused and expired messages are dead-lettered to `waldur.dlq.messages` |
+  | `x-overflow` | `reject-publish` | Refused messages are discarded |
+  | `x-dead-letter-routing-key` | `waldur.dlq.messages` | Expired messages are dead-lettered under this name |
 
   Waldur does not declare a `waldur.dlq.messages` queue, and each agent's queue lives in a vhost of its own,
   so dead-lettered messages are **discarded** unless you declare a queue of that name in the agent's vhost.
   The periodic reconciliation catches up on what they carried.
 
-  A classic queue lives on **one** RabbitMQ node: the one that served Waldur's management API call
-  when the queue was created. That is often not the node the agent's WebSocket connects to.
+  RabbitMQ also gives a quorum queue a delivery limit (20 by default in RabbitMQ 4): a message that
+  is delivered and not acknowledged that many times, because its handler keeps crashing the agent
+  for example, is dropped.
+
+  A quorum queue has a replica on several nodes and keeps working while a majority of them is up.
+  Before, Waldur created classic queues, which live on **one** node: the one that served Waldur's
+  management API call when the queue was created.
+- Waldur replaces a queue created with other arguments, such as a classic queue from before the
+  move, when the agent registers it again or when an operator runs
+  `waldur migrate_subscription_queues`. See [Waldur replaces the queue](#waldur-replaces-the-queue).
 - Messages are acknowledged after their handler returns, one at a time. A message that was being
   handled when its connection or subscription went away is delivered again later, so a handler can
   see the same event twice.
@@ -37,7 +48,7 @@ queues.
 
 ## What happens when something fails
 
-<!-- pyml disable-num-lines 9 line-length -->
+<!-- pyml disable-num-lines 10 line-length -->
 | Failure | What the agent does | Typical recovery | Liveness |
 |---|---|---|---|
 | Network drop, proxy restart, restart of the RabbitMQ node the agent is connected to | Reconnects at once; through a load balancer it lands on another node | Seconds | Unaffected |
@@ -45,7 +56,8 @@ queues.
 | The node that holds the agent's queue hangs (frozen, cut off by a network partition) | Nothing arrives and no error either; the connection times out and the agent reconnects about every 30 seconds | Seconds after the node answers again | Withheld only if it lasts longer than `STOMP_UNHEALTHY_AFTER_MINUTES` |
 | The whole broker or the proxy is unreachable | Retries the connection with a growing backoff (up to 2 minutes); after 10 failed attempts the listener stops and the watchdog retries once a minute | Within the current backoff, at most about 2 minutes | Withheld after `STOMP_UNHEALTHY_AFTER_MINUTES` |
 | The broker refuses the agent's login (its RabbitMQ user was deleted or replaced) | Re-registers the queue and logs in as the RabbitMQ user Waldur returns | Seconds | Unaffected |
-| The agent's queue is deleted | Asks Waldur to register the queue again on every reconnect, but Waldur does not create it again | **Not on its own**, and not by a restart either: see [below](#the-agents-queue-is-deleted) | Withheld after `STOMP_UNHEALTHY_AFTER_MINUTES` |
+| The agent's queue is deleted | Asks Waldur to register the queue again; Waldur creates it again | Within the current backoff; agents older than 1.0.8-rc.7 within about 6 minutes: see [below](#the-agents-queue-is-deleted) | Unaffected unless Waldur cannot create the queue |
+| Waldur replaces the queue (classic to quorum) | Subscribes again to the new queue | Seconds: see [below](#waldur-replaces-the-queue) | Unaffected |
 | A message handler hangs | Later messages on that queue wait; the connection stays up | Needs the handler to return or a restart | Withheld after `STOMP_HANDLER_STUCK_AFTER_MINUTES` plus `STOMP_UNHEALTHY_AFTER_MINUTES` |
 
 Messages published while the agent is not consuming wait in the queue, as long as the queue's node
@@ -57,6 +69,9 @@ default 60) catches up on orders and memberships missed that way.
 ### The queue's node goes down
 
 This is the case that used to leave agents connected but silent until someone restarted them.
+It was measured with classic queues, where stopping the one node that held the queue made the
+queue unavailable. A quorum queue stays available while a majority of its replicas is up, so the
+sequence below applies when that majority is lost.
 
 RabbitMQ cancels the agent's subscription when the node that holds its queue stops, but keeps the
 agent's own connection open. The agent receives:
@@ -111,19 +126,35 @@ after the user was deleted. Older agents keep retrying the deleted user until th
 
 When the queue is deleted on its own (by hand or by a script; a broker reset that also loses the users
 recovers by itself, as above), RabbitMQ cancels the subscription and answers every new one with `not_found …
-no queue …`. The agent asks Waldur to register the queue again, but Waldur's registration only checks the
-queue's RabbitMQ user and does not create a queue it believes exists. The agent keeps trying (backing off to
-once every 2 minutes) and its liveness fails, so a liveness probe restarts it about every 20 minutes; a
-restart registers the same way and does not help.
+no queue …`. The agent asks Waldur to register the queue again, and Waldur creates the queue with the
+current arguments as part of that registration. The agent subscribes on its next attempt, within its
+current backoff. If Waldur cannot create the queue, the registration fails with a 503 and the agent
+keeps retrying it.
 
-To recover, **delete the agent's RabbitMQ user** in the RabbitMQ management UI or with
-`rabbitmqctl delete_user <user>`. The user is the one the agent's connections log in as, and the only user
-besides the admin with permissions on the agent's vhost. The agent's next login is refused, it registers
-the queue again, and Waldur creates both a new user and the queue with the right arguments. The agent uses
-the new user from its next connection attempt: within its current backoff, at most about 2 minutes.
+Agents older than 1.0.8-rc.7 do not register again: they log the cancellation and stay connected
+without a subscription. For them, Waldur runs a check every 5 minutes
+(`restore_event_consumer_queues`). It creates registered queues that are missing, and closes the
+connections of an agent whose queue has no consumer, once the connection is more than a minute old.
+The older agent reconnects on its own and subscribes to the queue again, so it recovers within
+about 6 minutes. This check is temporary and will be removed once such agents are no longer in use.
 
-Waldur's hourly `cleanup_dangling_agent_queues` task does not help here: it only notices a missing user,
-not a missing queue.
+With a Waldur older than the move to quorum queues, registration does not create a missing queue.
+There, delete the agent's RabbitMQ user (`rabbitmqctl delete_user <user>`): its next login is
+refused, it registers again, and Waldur creates both a new user and the queue.
+
+### Waldur replaces the queue
+
+A queue's type cannot be changed in place, so Waldur deletes a queue created with other arguments
+(a classic queue, for example) and creates it again as a quorum queue. It does so when the agent
+registers the queue again and when an operator runs `waldur migrate_subscription_queues`; messages
+waiting in the old queue are lost, and the periodic reconciliation catches up on them.
+
+RabbitMQ cancels the agent's subscription when the old queue is deleted. A 1.0.8 agent subscribes
+again on the same connection. After the new queue exists, Waldur also closes the connections that
+were consuming from the old one, so agents older than 1.0.8-rc.7, which do not subscribe again by
+themselves, reconnect and subscribe to the new queue. An older agent that subscribed only a few
+seconds before the replacement may not be listed as a consumer yet and is not disconnected; the
+5-minute check above recovers it.
 
 ### Liveness and restarts
 
@@ -161,7 +192,7 @@ queue and `STOMP_UNHEALTHY_AFTER_MINUTES` set to 3:
 | The queue's node frozen for 2 minutes (`docker pause`) | Subscribed again within 2 seconds of the node answering; liveness unaffected |
 | The whole cluster stopped for 2 minutes | Delivered 19 seconds after the cluster was back |
 | The agent's RabbitMQ user deleted | Connected as a new user 2 to 4 seconds later |
-| The agent's queue deleted | No recovery until its RabbitMQ user was deleted as well; then within the backoff |
+| The agent's queue deleted | Before the move to quorum queues: no recovery until its RabbitMQ user was deleted as well. Since: Waldur creates the queue again when the agent registers |
 | Connections closed and the queue deleted and recreated, 15 times at random intervals | Recovered; nothing lost |
 | 10 050 messages published while the agent was stopped | The queue kept 10 000 and refused the other 50 (discarded, no dead-letter queue); all 10 000 handled within 35 seconds of the restart |
 | SIGTERM while waiting in a reconnect backoff | Exited in 1.4 seconds |
@@ -172,7 +203,7 @@ queue and `STOMP_UNHEALTHY_AFTER_MINUTES` set to 3:
 <!-- pyml disable-num-lines 16 line-length -->
 | Message | Meaning |
 |---|---|
-| `Broker cancelled the subscription to queue …; subscribing again` | The queue was deleted or its node stopped; the agent subscribes again on the same connection |
+| `Broker cancelled the subscription to queue …; subscribing again` | The queue was deleted or replaced, or its node stopped; the agent subscribes again on the same connection |
 | `Subscribed to queue … again` | RabbitMQ confirmed that subscription |
 | `Received an error not_found … no queue …` | The queue does not exist; RabbitMQ closes the connection |
 | `Received an error not_found … process is stopped by supervisor` | The queue exists but its node is down; RabbitMQ closes the connection |
@@ -193,8 +224,10 @@ queue and `STOMP_UNHEALTHY_AFTER_MINUTES` set to 3:
   delays delivery to the agents whose queues live on that node by seconds.
 - **Keep an outage of a queue's node under an hour.** Messages already in the queue survive a
   restart (they are persistent), but they expire after an hour and are discarded.
-- **Do not delete an agent's queue.** If it happened, delete the agent's RabbitMQ user too (see
-  [below](#the-agents-queue-is-deleted)).
+- **Do not delete an agent's queue.** If it happened, Waldur creates it again when the agent
+  registers, or within 5 minutes for older agents (see [above](#the-agents-queue-is-deleted)).
+- **After upgrading Waldur to quorum queues**, run `waldur migrate_subscription_queues` to replace
+  the remaining classic queues at once (see [above](#waldur-replaces-the-queue)).
 - **Behind a proxy or load balancer**, give WebSocket connections a long read timeout (the agent
   sends heartbeats every 10 seconds) and let the proxy try the next node when one refuses the
   connection.

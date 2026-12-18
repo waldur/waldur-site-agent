@@ -206,7 +206,7 @@ section below.
 | [`resource_import_enabled`](#resource_import_enabled) | `bool` | no | `false` | Enable resource import |
 | [`username_reconciliation_enabled`](#username_reconciliation_enabled) | `bool` | no | `false` | Enable periodic username reconciliation from target backend |
 | [`preserve_unmanaged_backend_users`](#preserve_unmanaged_backend_users) | `bool` | no | `false` | If False (default), membership sync removes any backend user who is not on the Waldur resource team. If True, users Waldur has ever known as offering users of this offering (any state, including DELETED and restricted) are removed once they leave the team; accounts Waldur has never seen are kept. Applies to local-username backends; ignored for identity-bridge / federation. |
-| [`release_changes_enabled`](#release_changes_enabled) | `bool` | no | `false` | Carry out release changes of the offering's resources. Takes effect only with an order-processing backend that supports them; the agent then reports the release_changes capability to Waldur, which lets the offering publish releases. |
+| [`release_changes_enabled`](#release_changes_enabled) | `bool` | no | `false` | Carry out release changes of the offering's resources. Takes effect only with an order-processing backend that supports them; the agent then reports the release_changes capability to Waldur, which lets customers move resources between releases. |
 | [`verify_ssl`](#verify_ssl) | `bool` | no | `true` | Verify SSL certificates |
 | [`omit_anomalous_usage_components`](#omit_anomalous_usage_components) | `bool` | no | `false` | If False (default), a decreasing component blocks the whole set_usage payload. If True, only the decreasing components are omitted and the rest are still reported. Use True for backends whose meters are independent (e.g. Waldur-to-Waldur). |
 | [`policy_settings`](#policy_settings) | `dict[str, Any]` | no | — | Periodic usage policy of the offering as Waldur describes it; informational, the agent does not apply it |
@@ -519,6 +519,18 @@ usage either, and the service manager restarts it.
 **Changes apply on restart.** The configuration is read once per process, as the file is. After
 changing the agent configuration in Waldur, restart the agent processes of the offering.
 
+**Restart-needed warning.** Each agent process reports the version it loaded to Waldur and checks
+again every `WALDUR_SITE_AGENT_CONFIGURATION_CHECK_PERIOD_MINUTES` (default 10), through
+`POST marketplace-site-agent-identities/<uuid>/report_configuration/`. Waldur records the version
+per agent process, so the offering's Integration page can show which agents are behind. When
+Waldur serves another version, the agent logs one warning per check that names the offering, both
+versions and what changed. Roles are named with their backends (`role reporting_backend (slurm ->
+cscs-dwdi-compute)`), settings, backend settings and policy keys by key only, and components with
+the fields that changed. A value is never logged. The agent keeps running what it loaded and the
+warning stops once it is restarted. Against a Waldur without the endpoint the agent logs one info
+message and stops checking that offering. The agent's own token is enough
+(**OFFERING.MANAGE_AGENT**).
+
 **Drift warning for local offerings.** When the agent starts, each offering with
 `configuration_source: local` is compared with what Waldur would serve for it, best effort. Every
 difference is logged as one warning naming the offering and what differs: per component
@@ -688,10 +700,12 @@ for <offering>` for it, and `report` stops the whole process with the same error
   order names and move a resource to another release when Waldur orders a release change.
   Takes effect only with an order-processing backend that supports release changes
   (`supports_release_changes`). With both, every processor of the offering reports the
-  `release_changes` capability when it registers, and Waldur lets the offering publish
-  releases; turning the setting off withdraws the capability at the next start. A release
-  order that reaches an agent without both errs instead of completing, and the resource
-  keeps its release.
+  `release_changes` capability when it registers, and Waldur lets customers move resources
+  between releases; turning the setting off withdraws the capability at the next start. A
+  release change that reaches an agent without both errs instead of completing, and the
+  resource keeps its release. An order for a new resource on a release errs when the backend
+  supports releases but this setting is off. When the backend does not support them, the
+  resource is created with a warning in the log, and the provider has to install the release.
 
 #### `preserve_unmanaged_backend_users`
 
@@ -895,12 +909,14 @@ Generated from the code by `scripts/generate_reference_docs.py`; each key has it
 section below.
 
 <!-- BEGIN GENERATED: component-settings -->
-<!-- pyml disable-num-lines 23 line-length -->
+<!-- pyml disable-num-lines 25 line-length -->
 | Key | Type | Required | Default | Description |
 |---|---|---|---|---|
 | [`measured_unit`](#measured_unit) | `str` | yes | — | Unit of measurement (e.g., 'Hours', 'GB') |
 | [`unit_factor`](#unit_factor) | `float` | no | `1.0` | Factor for conversion to backend units |
 | [`unit_factor_reporting`](#unit_factor_reporting) | `float` | no | — | Factor for unit conversion in reporting mode. Falls back to unit_factor if not set. |
+| [`decimal_places`](#decimal_places) | `int` | no | `0` | Decimal places the backend can hold for a limit, after unit_factor; a more precise limit is floored and logged. 0 means integers. |
+| [`usage_rounding`](#usage_rounding) | `str` | no | `nearest` | How reported usage is rounded to the two decimals Waldur stores: 'nearest', or 'up' so that any usage bills at least 0.01. |
 | [`accounting_type`](#accounting_type) | `usage \| limit \| one` | yes | — | Component accounting type |
 | [`label`](#label) | `str` | yes | — | Human-readable label for display |
 | [`limit`](#limit) | `float` | no | — | Component limit value |
@@ -935,14 +951,87 @@ section below.
 - **Examples**:
   - `60000` for CPU (60 * 1000, converts k-Hours to CPU-minutes)
   - `61440` for memory (60 * 1024, converts gb-Hours to MB-minutes)
+- **In Waldur**: `waldur_site_load_components` sends it to Waldur when the file sets it, so an
+  offering later switched to `configuration_source: waldur` is served the same factor. Waldur
+  stores a whole number: `60000.0` is sent as `60000`, and a fraction such as `0.5` is not sent at
+  all. A warning names the component, the rest of it is still synced, and Waldur keeps its own
+  value. A file that leaves `unit_factor` out leaves Waldur's value alone; a component the command
+  creates then gets Waldur's default of 1.
 
 #### `unit_factor_reporting`
 
 - **Type**: Number
 - **Optional**: Yes
 - **Description**: Factor used instead of `unit_factor` when converting backend usage back to
-  Waldur units, falling back to `unit_factor` when unset. Only the CSCS DWDI reporting backends
-  read it; every other backend uses `unit_factor` for both directions.
+  Waldur units, falling back to `unit_factor` when unset. The CSCS DWDI and ceph-s3 reporting
+  backends read it; every other backend uses `unit_factor` for both directions. Waldur stores
+  `unit_factor` as a 32-bit integer (at most 2147483647), so a billed unit of more than about 2.1
+  billion backend units -- a TB-day of storage counted in bytes, 10^12 -- can only be set here.
+  Waldur passes it to the agent from the agent configuration's `backend_components`.
+
+#### `decimal_places`
+
+- **Type**: Integer, `>= 0`
+- **Default**: `0`
+- **Description**: How many decimal places the backend can hold for a limit of this component,
+  counted on the backend value (after `unit_factor`). A limit with more decimals is floored, never
+  rounded up, and the agent logs a warning with the requested and applied values. The default
+  keeps limits whole, as before the setting existed.
+- **Where it applies**: the base `set_resource_limits`, used by the backends that do not convert
+  limits themselves (azure, ceph-s3, gitlab-pipeline, moab, rancher-kc-crd among them), and
+  `ComponentMapper`, used by the Waldur federation plugin; under `target_components` it is set per
+  target. SLURM always holds whole TRES-minutes and ignores it, but logs the same warning when a
+  limit is floored. Backends with their own `set_resource_limits` (rancher, k8s-ut-namespace,
+  opennebula, litellm, okd, nextcloud and others) do not read it. Nor does any plugin's
+  create-time limit collection (`_collect_resource_limits`), so on those backends a component
+  may be created whole and updated as a fraction.
+- **What Waldur sees**: SLURM and the Waldur federation plugin read limits back as the backend
+  holds them, a fraction included, and the limits sync writes that to Waldur. A limit set on the
+  backend by hand that is finer than the Waldur component allows is floored by Waldur and sent
+  again on every sync.
+- **Not Waldur's `limit_decimal_places`**: that one says what a customer may order; this one says
+  what this deployment's backend can hold. Waldur can allow 0.1 on a component that a backend here
+  can only hold as an integer, and the warning is how that shows.
+- **Example**: a storage quota in GB that the backend accepts as a decimal:
+
+  ```yaml
+  backend_components:
+    storage:
+      measured_unit: "GB"
+      unit_factor: 1
+      decimal_places: 2   # 0.1 GB reaches the backend as 0.1, not 0
+      accounting_type: "limit"
+      label: "Storage"
+  ```
+
+#### `usage_rounding`
+
+- **Type**: String, `nearest` or `up` (case-insensitive)
+- **Default**: `nearest`
+- **Description**: How the usage reported for this component is rounded to the two decimals Waldur
+  stores. `nearest` is what the agent has always done. `up` rounds every figure up, so any usage
+  bills at least 0.01: with storage billed in TiB-days, 50 MB held for a month accrues 0.0014 and is
+  reported as 0.01 instead of 0.00.
+- **Unknown values**: an unknown value falls back to `nearest` with a warning rather than stopping the agent,
+  since Waldur stores whatever is written into its agent configuration.
+- **Where it applies**: the resource usage sent through `set_usage`, its per-day split
+  (`daily_usages`, whose days then sum to the month rounded up) and the accrual of levels, and the
+  ceph-s3 plugin's own rounding of traffic, requests and croit storage. Per-user usage and
+  per-API-key usage are still rounded to nearest.
+- **Backends that round themselves**: slurm, moab, cscs-dwdi, k8s-ut-namespace, nextcloud and the
+  Waldur federation plugin hand over usage already rounded to nearest, so `up` changes nothing for
+  their components. It is meant for backends that hand over unrounded figures: ceph-s3, and any
+  backend whose levels the agent accrues.
+- **Below 0.000001**: a figure that small is taken as float noise and still reported as 0.00.
+- **Switching mid-period**: from `nearest` to `up` is clean. From `up` back to `nearest`, an
+  accrued figure that was rounded up is read once as an edit made in Waldur, logged, and kept, so
+  that period bills up to 0.01 more.
+- **What it costs**: only the figure sent is rounded. The exact figure stays where it is kept --
+  an accrued component's checkpoint, a backend's counters -- so the excess is at most 0.01 per
+  resource and period however many passes report it. An accrued figure up to 0.01 above the exact
+  total is read back as the agent's own, not as an edit made in Waldur.
+- **With configuration served by Waldur**: set it in the agent configuration's `backend_components`
+  for the component, beside `unit_factor_reporting`.
 
 #### `accounting_type`
 
@@ -1111,7 +1200,7 @@ backend_components:
 
 These are read from the environment, not from the configuration file. All are optional.
 
-<!-- pyml disable-num-lines 11 line-length -->
+<!-- pyml disable-num-lines 12 line-length -->
 | Variable | Default | Used by | Meaning |
 | -------- | ------- | ------- | ------- |
 | `WALDUR_SITE_AGENT_ORDER_PROCESS_PERIOD_MINUTES` | `5` | `order_process` | Minutes between order-processing cycles. Accepts a fraction (`0.5`). |
@@ -1121,6 +1210,7 @@ These are read from the environment, not from the configuration file. All are op
 | `WALDUR_SITE_AGENT_STOMP_UNHEALTHY_AFTER_MINUTES` | `15` | `event_process` | How long a STOMP consumer may stay down before the agent stops touching its liveness heartbeat (see [Architecture](architecture.md#stomp-connection-watchdog-and-liveness)). Accepts a fraction. |
 | `WALDUR_SITE_AGENT_STOMP_HANDLER_STUCK_AFTER_MINUTES` | `30` | `event_process` | A message handler running longer than this counts as a stuck queue and, past the STOMP unhealthy threshold, withholds the liveness heartbeat (see [Architecture](architecture.md#message-handling-and-acknowledgement)). Accepts a fraction. |
 | `WALDUR_SITE_AGENT_RESOURCE_STATUS_RECONCILIATION_MINUTES` | `60` | `event_process` | Minutes between passes that re-apply every resource's paused/downscaled status (see [Architecture](architecture.md#resource-status-reconciliation)). `0` disables it. Accepts a fraction. |
+| `WALDUR_SITE_AGENT_CONFIGURATION_CHECK_PERIOD_MINUTES` | `10` | all modes | Minutes between restart-needed checks of offerings with `configuration_source: waldur` (see [Configuration source](#configuration_source)). `0` disables it. Accepts a fraction. |
 | `WALDUR_SITE_AGENT_HEARTBEAT_PATH` | `/tmp/waldur-site-agent-heartbeat` | all modes, `waldur_site_healthz` | File the agent touches as its liveness heartbeat and the probe reads. Give each agent process sharing a `/tmp` its own path. |
 | `SENTRY_ENVIRONMENT` | — | Sentry SDK | Environment tag on Sentry events; read by the Sentry SDK itself when `sentry_dsn` is set. |
 
@@ -1300,7 +1390,9 @@ waldur_site_load_components -c /etc/waldur/waldur-site-agent-config.yaml
 
 `waldur_site_load_components` is deprecated: configure the components in Waldur and use
 [`configuration_source: waldur`](#configuration_source) instead. It skips offerings whose
-configuration comes from Waldur, which already has their components.
+configuration comes from Waldur, which already has their components. When Waldur answers a component
+create or update with an error, the command logs a warning with the offering, the component, the
+HTTP status and the start of Waldur's answer, and goes on with the next component.
 
 `waldur_site_diagnostics` is designed to exit 1 when an order processing backend's own diagnostics
 fail or its `cluster_name` does not match the offering's `backend_id` in Waldur. Waldur API errors

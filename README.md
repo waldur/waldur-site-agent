@@ -72,7 +72,7 @@ waldur_site_agent -m <mode> -c <config-file>
 | `waldur_site_test_order` | Generate an order from a template and run it through a mock (or, with `--use-real-backend`, the real) backend |
 | `waldur_site_load_historical_usage` | Backfill historical usage into Waldur |
 | `waldur_site_report` | Run one usage report and exit |
-| `waldur_site_export_plugin_catalogue` | Write the catalogue of installed plugins (roles, settings schemas, secret settings) that Waldur vendors; see [Secret settings and roles](docs/configuration-validation.md#secret-settings-and-roles-the-plugin-catalogue) |
+| `waldur_site_export_plugin_catalogue` | Write the catalogue of installed plugins (roles, settings and component schemas, secret settings) that Waldur vendors; see [Secret settings and roles](docs/configuration-validation.md#secret-settings-and-roles-the-plugin-catalogue) |
 
 The utility commands accept `-c` for the configuration file like the agent does;
 `waldur_site_healthz` spells it `--config-file` (plus `--max-age`, `--heartbeat-path` and

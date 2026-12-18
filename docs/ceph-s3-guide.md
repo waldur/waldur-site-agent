@@ -196,7 +196,7 @@ Besides these, the block may hold only `verify_ssl`, the OIDC client settings in
 and secret `backend_settings`. Any other key is refused at start, so nothing configured here can
 silently differ from Waldur. One file may hold several offerings, Ceph and others, each with its own block.
 
-Make it readable by the agent's user, UID 1000, and by nobody else:
+Make it readable by the agent's user, UID 1000 unless you choose another in step 6, and by nobody else:
 
 ```bash
 sudo chown -R 1000 /etc/waldur-site-agent
@@ -225,17 +225,64 @@ Admin Ops URL: https://s3.example.com/admin
 === Diagnostics completed successfully ===
 ```
 
-Then start the event-based pair, as in [Running in Docker](docker.md#check-then-run):
+Then start the event-based pair: one container takes orders over STOMP, the other reports usage.
+Put this in `/opt/waldur-site-agent/compose.yaml`:
+
+```yaml
+x-agent: &agent
+  image: opennode/waldur-site-agent:${TAG:?set TAG to the agent release}
+  user: "${AGENT_UID:-1000}:${AGENT_GID:-1000}"   # the image's own user unless .env says otherwise
+  restart: unless-stopped
+  volumes:
+    - /etc/waldur-site-agent:/etc/waldur-site-agent:ro
+  # As the Helm chart's pods: nothing writable but /tmp, where the liveness
+  # heartbeat lives, no capabilities, no privilege escalation.
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  event-process:          # exactly one per configuration: two would compete for orders
+    <<: *agent
+    container_name: waldur-site-agent-event-process
+    command: ["--mode", "event_process", "--config-file", "/etc/waldur-site-agent/config.yaml"]
+  report:
+    <<: *agent
+    container_name: waldur-site-agent-report
+    command: ["--mode", "report", "--config-file", "/etc/waldur-site-agent/config.yaml"]
+```
+
+Start it, with the release you checked above:
 
 ```bash
-for mode in event_process report; do
-  docker run -d --name waldur-site-agent-${mode//_/-} --restart unless-stopped \
-    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-    -v /etc/waldur-site-agent:/etc/waldur-site-agent:ro \
-    opennode/waldur-site-agent:$TAG \
-    --mode $mode --config-file /etc/waldur-site-agent/config.yaml
-done
+cd /opt/waldur-site-agent
+echo "TAG=$TAG" > .env           # compose reads TAG from here on every later command
+docker compose up -d
+docker compose ps                # both services up, and healthy on images from 1.0.8
 ```
+
+To run the agent as another user, for instance one whose UID your host's policy reserves for
+services, set it in `.env` and give that UID the configuration:
+
+```bash
+cat >> .env <<'END'
+AGENT_UID=2001
+AGENT_GID=2001
+END
+sudo chown -R 2001:2001 /etc/waldur-site-agent
+docker compose up -d             # recreates both containers as 2001:2001
+docker compose exec report id    # uid=2001 gid=2001
+```
+
+Any UID works: the image's files are readable by everyone, and the agent writes only to `/tmp`.
+The user needs no entry in the image's `/etc/passwd`.
+
+The same containers can be started with plain `docker run`, one per mode; see
+[Running in Docker](docker.md#check-then-run).
 
 `docker logs waldur-site-agent-event-process` shows `Started unified STOMP connection` once the
 agent listens for orders. In a waldur-docker-compose stack, the `site-agent` profile runs the same
@@ -265,7 +312,7 @@ pair; see [Next to waldur-docker-compose](docker.md#next-to-waldur-docker-compos
    `aws --endpoint-url https://s3.example.com iam create-user --user-name reader`.
 
 4. **Usage** appears on the resource after the next report pass, every 30 minutes by default
-   (restart the `report` container to run one at once). Storage shows a running GB-day total with
+   (`docker compose restart report` runs one at once). Storage shows a running GB-day total with
    the level it was accrued at; data in, data out and requests show the month's totals.
 
 ## Day to day
@@ -282,7 +329,7 @@ pair; see [Next to waldur-docker-compose](docker.md#next-to-waldur-docker-compos
   the resource's other key keeps working throughout. IAM users and keys a consumer created in
   account mode are theirs, and a rotation does not touch them.
 - **Configuration changes** are made in Waldur, under **Integration → Agent configuration**, and
-  apply when the agent restarts: `docker restart waldur-site-agent-event-process waldur-site-agent-report`.
+  apply when the agent restarts: `docker compose restart` in `/opt/waldur-site-agent`.
 - **Trimming the usage log.** The agent never trims it. On a large cluster, trim each month once
   its invoices are final; see the plugin README's
   [usage reporting](../plugins/ceph-s3/README.md#reporting-from-rgw-itself-rgw_usage).

@@ -236,6 +236,16 @@ its sensitive ones (`keycloak.keycloak_url`) and of its sensitive component fiel
 publishes it as the `plugin-catalogue.json` artifact of the `Export plugin catalogue` job on
 `main` and on tags, which is where Waldur takes it from.
 
+Beside the plugins it carries `core_component_schema` (from `catalogue_version` 2): the component
+fields the agent core reads for any backend, `unit_factor_reporting` (above 0), `decimal_places`
+(0 or more) and `usage_rounding` (`nearest` or `up`). Waldur checks every entry of an offering's
+`backend_components` against it, whichever backends the offering uses, so a value the agent would
+not take is refused when it is saved. A plugin's component schema describes only what the plugin
+adds. It may still constrain a core field where the plugin needs more: ceph-s3's limits
+`unit_factor_reporting` on the storage component to above 1 and at most 2^60, the range its
+backend enforces. Keep such a schema open (`extra="allow"`), since the core fields sit in the same
+component; the agent itself leaves the core fields to `BackendComponent`.
+
 ### Python 3.10 compatibility
 
 Plugins must run on Python 3.10. Set `model_config = ConfigDict(...)` rather than a
