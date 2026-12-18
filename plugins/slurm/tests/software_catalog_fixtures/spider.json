@@ -1,0 +1,49 @@
+{
+  "GROMACS": {
+    "/apps/modules/all/GROMACS/2024.1-foss-2023b.lua": {
+      "Category": "bio",
+      "Description": "GROMACS is a versatile package to perform molecular dynamics.",
+      "URL": "https://www.gromacs.org",
+      "Version": "2024.1-foss-2023b",
+      "canonical": "2024.1-foss-2023b",
+      "fullName": "GROMACS/2024.1-foss-2023b",
+      "hidden": false,
+      "pV": "000002024.000000001.*foss.*zfinal-.*000002023.*b.*zfinal",
+      "wV": "000002024.000000001.*foss.*zfinal-.*000002023.*b.*zfinal",
+      "whatis": [
+        "Description: GROMACS is a versatile package to perform molecular dynamics.",
+        "Homepage: https://www.gromacs.org"
+      ]
+    },
+    "/apps/modules/all/GROMACS/2023.3-foss-2023a.lua": {
+      "Version": "2023.3-foss-2023a",
+      "fullName": "GROMACS/2023.3-foss-2023a",
+      "hidden": false,
+      "whatis": [
+        "Description: GROMACS is a versatile package to perform molecular dynamics.",
+        "Homepage: https://www.gromacs.org"
+      ]
+    }
+  },
+  "Python": {
+    "/apps/modules/all/Python/3.11.3-GCCcore-12.3.0.lua": {
+      "Category": "lang, tools",
+      "Description": "Python is a programming language that lets you work more quickly.",
+      "Version": "3.11.3-GCCcore-12.3.0",
+      "fullName": "Python/3.11.3-GCCcore-12.3.0",
+      "hidden": false,
+      "whatis": ["URL: https://python.org/"]
+    },
+    "/apps/modules/all/Python/.3.10.4-GCCcore-11.3.0.lua": {
+      "Version": "3.10.4-GCCcore-11.3.0",
+      "fullName": "Python/3.10.4-GCCcore-11.3.0",
+      "hidden": true
+    }
+  },
+  "tools/jq": {
+    "/apps/modules/core/tools/jq/1.7.1.lua": {
+      "fullName": "tools/jq/1.7.1",
+      "hidden": false
+    }
+  }
+}

@@ -173,6 +173,8 @@ NOT_SENSITIVE = {
     "SlurmLdapSettings.project_group_object_classes": "object classes of new entries",
     "LdapSettingsSchema.personal_groups": "whether an account gets a group of its own only",
     "SlurmLdapSettings.personal_groups": "whether an account gets a group of its own only",
+    # Whether EESSI software is published as owned or only marked available, not a file mode.
+    "EessiSource.mode": "publish mode of the EESSI source, not a permission",
 }
 
 

@@ -7,10 +7,11 @@ based on actual SLURM plugin usage patterns and the periodic limits functionalit
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from waldur_site_agent.backend.software_catalog import SoftwareCatalogSettings
 from waldur_site_agent.common.plugin_schemas import (
     SECRET,
     SENSITIVE,
@@ -373,6 +374,121 @@ class SlurmRestApiConfig(PluginBackendSettingsSchema):
         return self
 
 
+class LmodSpiderSource(BaseModel):
+    """Environment modules found by Lmod's ``spider`` on a module path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["lmod_spider"]
+    modulepath: list[str] = Field(..., min_length=1, description="Module directories to scan")
+    spider_command: str = Field(
+        default="",
+        description="Path of Lmod's spider; default is $LMOD_DIR/spider, then spider on PATH",
+    )
+    include_hidden: bool = Field(default=False, description="Also publish hidden modules")
+    timeout_seconds: float = Field(default=600, gt=0, description="Time limit for spider")
+
+
+class ContainersSource(BaseModel):
+    """Container images: one package per image name, one version per tag."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["containers"]
+    paths: list[str] = Field(
+        default_factory=list, description="Directories holding images", json_schema_extra=SENSITIVE
+    )
+    pattern: str = Field(default="*.sif", description="File name pattern of images")
+    recursive: bool = Field(default=False, description="Also search subdirectories")
+    images: list[str] = Field(
+        default_factory=list,
+        description="OCI image references, such as docker://ghcr.io/org/tool:1.2",
+    )
+
+    @model_validator(mode="after")
+    def validate_has_images(self) -> ContainersSource:
+        """A source without paths or images would fail every collection."""
+        if not self.paths and not self.images:
+            msg = "containers sources need paths or images"
+            raise ValueError(msg)
+        return self
+
+
+class EessiSource(BaseModel):
+    """Software of a local EESSI repository, from its EESSI-API metadata."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["eessi"]
+    metadata: str = Field(
+        ..., description="Path or http(s) URL of the eessi_api_metadata_software.json file"
+    )
+    mode: Literal["owned", "availability"] = Field(
+        default="availability",
+        description=(
+            "owned: publish the software in the cluster's catalogue; availability: mark "
+            "it installed in the linked shared catalogue"
+        ),
+    )
+    catalog_name: str = Field(
+        default="EESSI", description="Name of the linked shared catalogue (availability mode)"
+    )
+    eessi_version: str | None = Field(
+        default=None,
+        description=(
+            "Only versions built for this EESSI version, such as 2023.06. Required "
+            "in availability mode, where it also picks the linked catalogue."
+        ),
+    )
+    cpu_arch: str | None = Field(
+        default=None,
+        description="Only versions built for this CPU target, such as x86_64/amd/zen3",
+    )
+
+    @model_validator(mode="after")
+    def validate_availability_version(self) -> EessiSource:
+        """Availability needs the EESSI version: a module version can exist in several."""
+        if self.mode == "availability" and not self.eessi_version:
+            msg = "eessi sources in availability mode need eessi_version, such as 2023.06"
+            raise ValueError(msg)
+        return self
+
+
+SoftwareSource = Annotated[
+    LmodSpiderSource | ContainersSource | EessiSource, Field(discriminator="type")
+]
+
+
+class SlurmSoftwareCatalogSettings(SoftwareCatalogSettings):
+    """``backend_settings.software_catalog`` of a SLURM offering."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    sources: list[SoftwareSource] = Field(
+        default_factory=list, description="Where to collect software from"
+    )
+
+    @model_validator(mode="after")
+    def validate_name_is_not_shared(self) -> SlurmSoftwareCatalogSettings:
+        """Keep the cluster's push off a shared catalogue its sources mark.
+
+        The push replaces the catalogue it names with ``sync``; named like the
+        shared EESSI catalogue, it would rewrite that for every offering.
+        """
+        for source in self.sources:
+            if (
+                isinstance(source, EessiSource)
+                and source.mode == "availability"
+                and (source.catalog_name, source.eessi_version) == (self.name, self.version)
+            ):
+                msg = (
+                    f"software_catalog.name {self.name} {self.version} is the shared "
+                    "catalogue an eessi source marks; give the cluster's catalogue its own name"
+                )
+                raise ValueError(msg)
+        return self
+
+
 class SlurmBackendSettingsSchema(HomedirSettingsSchema):
     """SLURM-specific backend settings validation.
 
@@ -544,6 +660,11 @@ class SlurmBackendSettingsSchema(HomedirSettingsSchema):
     # Periodic limits configuration (nested object)
     periodic_limits: PeriodicLimitsConfig | None = Field(
         default=None, description="Periodic limits configuration"
+    )
+
+    software_catalog: SlurmSoftwareCatalogSettings | None = Field(
+        default=None,
+        description="Software to collect from the cluster and publish to Waldur in report mode",
     )
 
     @model_validator(mode="after")

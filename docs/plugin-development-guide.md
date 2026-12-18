@@ -238,6 +238,7 @@ backend needs custom behavior.
 | `evaluate_pending_order` | Returns `ACCEPT` | Custom approval logic for pending orders (see below) |
 | `setup_target_event_subscriptions` | Returns `[]` | STOMP subscriptions to target systems |
 | `get_usage_report_for_period` | Returns `{}` | Historical usage queries for past billing periods |
+| `get_software_catalog` | Returns `None` | Software the backend offers, published in `report` mode |
 | `get_daily_usage_report_for_period` | Returns `{}` | A month's usage per UTC day (see `supports_daily_usage`) |
 | `has_prepaid_components` | Returns `False` | Enable duration-aware limit calculation for prepaid billing |
 | `sync_resource_end_date` | No-op | Synchronise `end_date` between source and target Waldur instances |

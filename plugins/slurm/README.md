@@ -27,6 +27,8 @@ usage resets) that Waldur Mastermind computes from a periodic usage policy.
   the agent applies what it receives.
 - **Optional extras**: per-user home directories and quotas, project
   directories with Lustre quotas, LDAP project groups.
+- **Software catalogue**: Lmod modules, container images and a local EESSI
+  repository published to the offering's Software tab, with what is installed.
 - **Two execution modes**: the SLURM CLI (`sacctmgr`, `sacct`, `scancel`,
   `sinfo`) or [slurmrestd](https://slurm.schedmd.com/slurmrestd.html).
 
@@ -149,6 +151,8 @@ Every key the plugin reads. Keys not listed here are ignored.
   the customer's offerings instead of this one.
 - `backend_id_max_retries` (default: `50`) — With `check_backend_id_uniqueness` (or project-slug
   naming), how many candidate account names to try before the order fails; otherwise one attempt.
+- `software_catalog` (default: unset) — Software to collect from the cluster and publish to
+  Waldur in report mode — see [Software catalogue](#software-catalogue).
 
 ### REST API execution mode
 
@@ -430,6 +434,106 @@ The block is passed to the shared [LDAP client](../ldap-client/README.md)
 (`LdapClient`), which the LDAP plugin uses too; the keys and defaults are
 documented in the [LDAP plugin README](../ldap/README.md).
 
+### Software catalogue
+
+In `report` mode the agent can publish the software the cluster offers to the
+offering's Software tab. It needs Waldur with the catalogue push endpoint
+(`marketplace-software-catalogs/push_catalog/`) and
+`set_software_availability` on the offering, and runs only when
+`backend_settings` has a `software_catalog` section:
+
+```yaml
+backend_settings:
+  software_catalog:
+    name: "Cluster A software"   # the cluster's catalogue; unique per organization
+    version: "current"           # default
+    interval_hours: 24           # default; the first cycle after start always collects
+    # waldur_api_token: "..."    # token for the push (see below); default: the offering's token
+    sources:
+      - type: lmod_spider
+        modulepath: ["/apps/modules/all"]
+        # spider_command: /usr/share/lmod/lmod/libexec/spider  # default: $LMOD_DIR/spider
+        # include_hidden: false
+        # timeout_seconds: 600
+      - type: containers
+        paths: ["/apps/containers"]   # <name>_<tag>.sif, as `apptainer pull` names them
+        # pattern: "*.sif"
+        # recursive: false
+        images: ["docker://ghcr.io/example/tool:1.2"]
+      - type: eessi
+        metadata: /cvmfs/example.org/eessi_api_metadata_software.json  # or an http(s) URL
+        mode: availability            # or owned: into the cluster's catalogue
+        eessi_version: "2023.06"      # required in availability mode
+        # cpu_arch: x86_64/amd/zen3
+        # catalog_name: EESSI
+    requestable:
+      - package: CP2K
+        version: "2025.1"
+```
+
+- `lmod_spider` runs `spider -o spider-json` on `modulepath`: one package per
+  module name, one version per module version, with the module's description,
+  URL and category. The module version is kept as is; for an EasyBuild name
+  such as `2024.1-foss-2023b` the version is its release, `2024.1`, so builds
+  of one release group together.
+- `containers` lists image files under `paths` and the OCI references in
+  `images`: one package per image name, one version per tag. The tag is what
+  follows the last `_` when it starts with a digit (or `v` and a digit, or is
+  `latest`); otherwise the whole file name is the image name, version `latest`.
+- `eessi` reads the EESSI-API metadata of a local EESSI repository.
+  In `availability` mode it marks the builds present in it as installed in the
+  shared EESSI catalogue linked to the offering, picked by `catalog_name` and
+  `eessi_version`; only builds of that EESSI version (and of `cpu_arch`, if
+  set) count. Add one source per `cpu_arch` for a cluster with several CPU
+  targets; sources that mark the same catalogue are sent as one list. In
+  `owned` mode its software is published in the cluster's catalogue instead.
+- `requestable` entries are added to the cluster's catalogue as not installed,
+  unless an installed build of the package already has that release.
+
+Each collection pushes the cluster's catalogue with `sync`, so software gone
+from the cluster disappears from it. The push names the offering: Waldur links
+the catalogue to it and, when it loads the push, records in the same
+transaction which versions are installed (everything collected is, `requestable`
+entries are not), switching the link to track installation. Shared catalogues
+such as EESSI are marked with `set_software_availability`, which switches
+tracking on in the same call.
+
+The push is accepted from staff, or from an account holding the
+`SOFTWARE_CATALOG.PUSH` permission on this offering, its organization or its
+service provider. Waldur grants it to offering managers, organization owners and
+service provider managers by default, so the agent's account needs no staff
+rights and no extra role: managing the offering is enough. A personal access
+token for it must carry `SOFTWARE_CATALOG.PUSH`. A separate
+`waldur_api_token` used only for the push may be bound to this offering when
+the account is its manager; the offering's own token must not be (see the
+binding notes in `docs/configuration.md`).
+
+Leave `waldur_api_token` unset when the offering's token belongs to that account,
+or set it to the token of an account that does. A staff token works too.
+
+The first push makes the offering's organization the catalogue's owner. After
+that, only that organization's offerings (and staff) can push to it or link it.
+Waldur keeps a pushed catalogue per organization, by `name`, `version` and type,
+so the name must be unique among the offerings of one organization: two of its
+offerings that use the same `name` share one catalogue, and each push replaces
+what the other pushed. Another organization's catalogue of the same name is a
+separate catalogue. The names of upstream catalogues (`EESSI`, `Spack`, in any
+case) cannot be pushed: with one of them the agent logs a configuration error
+and sends nothing. The catalogue is shown to whoever can see an offering it is
+linked to, so the software of a private offering stays as private as the
+offering.
+
+Publishing is best effort: a failure is logged and the report cycle carries on.
+A source that fails or finds nothing, or one of whose directories is missing
+or empty (an unmounted file system, an EESSI filter that matches no build),
+stops the whole collection, so a partial catalogue never replaces a complete one. Remove a
+source that is empty on purpose. Modules without a version are skipped with a
+warning, since Waldur needs one. A long spider run keeps the liveness heartbeat
+fresh. To see what would be sent, run
+`waldur_site_agent_software_catalog -c config.yaml --dry-run`, which prints the
+payload as JSON on stdout and its logs on stderr, so it can be piped to `jq`; without
+`--dry-run` it publishes at once, regardless of `interval_hours`.
+
 ### Event Processing Configuration
 
 STOMP event processing is configured with top-level keys **on the offering**
@@ -495,6 +599,16 @@ service-provider token works with `--no-staff-check`, except for
 usage-based components in past billing periods: Mastermind only lets staff
 backfill those and rejects the submission otherwise. Resources must already
 exist in Waldur, and slurmdbd must still hold job records for the period.
+
+### Publishing the software catalogue
+
+```bash
+waldur_site_agent_software_catalog -c config.yaml --dry-run   # print, send nothing
+waldur_site_agent_software_catalog -c config.yaml -o <offering-uuid>
+```
+
+Collects every offering with a `software_catalog` section (or only `-o`) and
+publishes it now. See [Software catalogue](#software-catalogue).
 
 ### Account Diagnostics
 

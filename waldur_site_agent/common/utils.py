@@ -20,7 +20,7 @@ import traceback
 from http import HTTPStatus
 from importlib.metadata import entry_points, version
 from pathlib import Path
-from typing import cast
+from typing import TextIO, cast
 from uuid import UUID
 
 import httpx
@@ -496,13 +496,16 @@ def _add_apm_logging_handler() -> None:
 
 
 def load_configuration(
-    config_file_path: str, user_agent_suffix: str = "generic"
+    config_file_path: str,
+    user_agent_suffix: str = "generic",
+    log_stream: TextIO | None = None,
 ) -> structures.WaldurAgentConfiguration:
     """Load configuration from YAML file with Pydantic validation.
 
     Args:
         config_file_path: Path to the YAML configuration file
         user_agent_suffix: Suffix to add to the user agent string (e.g., "sync", "order-process")
+        log_stream: Where log lines go; stdout when None
 
     Returns:
         Configuration object with offerings loaded from file
@@ -569,7 +572,7 @@ def load_configuration(
     configuration.config_file_path = config_file_path
 
     # Configure logger with the specified log level
-    configure_logger(configuration.log_level)
+    configure_logger(configuration.log_level, log_stream)
 
     # Add APM logging handler after configure_logger (which clears handlers) so it persists
     if configuration.elastic_apm_server_url:

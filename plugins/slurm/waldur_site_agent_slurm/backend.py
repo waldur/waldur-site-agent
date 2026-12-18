@@ -18,15 +18,17 @@ from waldur_site_agent.backend import (
 )
 from waldur_site_agent.backend import utils as backend_utils
 from waldur_site_agent.backend.exceptions import BackendError
+from waldur_site_agent.backend.software_catalog import SETTINGS_KEY, SoftwareCatalogReport
 from waldur_site_agent.backend.structures import BackendResourceInfo
 from waldur_site_agent.common.component_mapping import ComponentMapper
 from waldur_site_agent.common.limit_precision import fit_limit, held_in_waldur_units
-from waldur_site_agent_slurm import utils
+from waldur_site_agent_slurm import software_catalog, utils
 from waldur_site_agent_slurm.client import SlurmClient
 from waldur_site_agent_slurm.interface import SlurmClientInterface
 from waldur_site_agent_slurm.schemas import (
     LUSTRE_MAX_PROJECT_ID,
     ExecutionMode,
+    SlurmSoftwareCatalogSettings,
     UsageTresSource,
 )
 
@@ -1593,6 +1595,13 @@ class SlurmBackend(backends.BaseBackend):
             account_usage["TOTAL_ACCOUNT_USAGE"] = total
 
         return self._convert_usage_report(report)
+
+    def get_software_catalog(self) -> SoftwareCatalogReport | None:
+        """Collect the cluster's software from the sources in ``software_catalog``."""
+        section = self.backend_settings.get(SETTINGS_KEY)
+        if not section:
+            return None
+        return software_catalog.collect(SlurmSoftwareCatalogSettings.model_validate(section))
 
     def _convert_usage_report(
         self, report: dict[str, dict[str, dict[str, int]]]

@@ -289,6 +289,7 @@ Scopes for optional features:
 |-------|-------------|
 | `RESOURCE.MANAGE_API_KEY` | The backend manages resource API keys (for example LiteLLM) |
 | `OFFERING.MANAGE_BACKEND_RESOURCES` | `resource_import_enabled` is on |
+| `SOFTWARE_CATALOG.PUSH` | The SLURM plugin's `software_catalog` publishes the cluster's catalogue with this token |
 | `OFFERING.UPDATE_COMPONENTS` | Running `waldur_site_load_components` with the PAT |
 | `OFFERING.UPDATE_INTEGRATION` | The backend reads the offering's `secret_options` or `service_attributes` |
 | `SERVICE_PROVIDER.LIST_PROJECTS` | The backend mirrors source project metadata (see the limits below) |
