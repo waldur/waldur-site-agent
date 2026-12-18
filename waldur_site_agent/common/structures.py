@@ -86,9 +86,31 @@ class BackendComponent(BaseModel):
         description="Decimal places the backend can hold for a limit, after unit_factor; "
         "a more precise limit is floored and logged. 0 means integers.",
     )
+    usage_rounding: str = Field(
+        default="nearest",
+        description="How reported usage is rounded to the two decimals Waldur stores: "
+        "'nearest', or 'up' so that any usage bills at least 0.01.",
+    )
     accounting_type: AccountingType = Field(..., description="Component accounting type")
     label: str = Field(..., description="Human-readable label for display")
     limit: float | None = Field(default=None, description="Component limit value")
+
+    @field_validator("usage_rounding", mode="before")
+    @classmethod
+    def validate_usage_rounding(cls, v: object) -> str:
+        """Fall back to ``nearest``, with a warning, for a value it is not.
+
+        The setting can come from Waldur, which stores whatever an offering manager
+        writes there. Refusing it would stop the agent, and every other offering it
+        serves with it; rounding to nearest is what the agent did before the setting.
+        """
+        value = str(v).strip().lower() if v is not None else "nearest"
+        if value not in ("nearest", "up"):
+            logger.warning(
+                "usage_rounding %r is neither 'nearest' nor 'up'; rounding to nearest", v
+            )
+            return "nearest"
+        return value
 
     # Optional Waldur offering component fields (passed through to OfferingComponentRequest)
     description: str | None = Field(default=None, description="Description of the component")

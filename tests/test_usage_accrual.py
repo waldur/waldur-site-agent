@@ -254,6 +254,42 @@ class TestProcessorAccrual(unittest.TestCase):
         assert _checkpoint(sent["storage"][1]).at == _at(2026, 11, 20)
 
     @respx.mock
+    def test_rounded_up_storage_bills_at_once_and_is_not_read_back_as_an_edit(self) -> None:
+        self.backend.backend_components = {"storage": {"usage_rounding": "up"}, "traffic": {}}
+        self._rows([])
+        sent = self._run(_at(2026, 11, 1, 1), is_current=True, year=2026, month=11, level=0.001)
+        # 0.001 for an hour is 0.0000417: nearest would send 0.00.
+        assert sent["storage"][0] == "0.01"
+        exact = _checkpoint(sent["storage"][1]).total
+
+        self._rows([{
+            "uuid": uuid.uuid4().hex, "type": "storage", "usage": "0.01",
+            "description": sent["storage"][1],
+        }])
+        with self.assertNoLogs(usage_accrual.logger, "WARNING"):
+            sent = self._run(_at(2026, 11, 2, 1), is_current=True, year=2026, month=11, level=0.001)
+        # Accrued on from the exact total, not from the 0.01 sent for it.
+        assert _checkpoint(sent["storage"][1]).total == exact + Decimal("0.001")
+        assert sent["storage"][0] == "0.01"
+
+    @respx.mock
+    def test_a_quiet_rounded_up_resource_is_not_rewritten_every_pass(self) -> None:
+        self.backend.backend_components = {"storage": {"usage_rounding": "up"}, "traffic": {}}
+        # What the previous pass, half an hour ago, wrote: 0.000042 sent as 0.01.
+        checkpoint = usage_accrual.format_checkpoint(
+            Decimal("0.000042"), _at(2026, 11, 1, 1), 0.001
+        )
+        self._rows([
+            {"uuid": uuid.uuid4().hex, "type": "storage", "usage": "0.01",
+             "description": checkpoint},
+            {"uuid": uuid.uuid4().hex, "type": "traffic", "usage": "1.00", "description": ""},
+        ])
+        sent = self._run(_at(2026, 11, 1, 1, 30), is_current=True, year=2026, month=11, level=0.001)
+        # Same level, same 0.01 rounded up, traffic unchanged: nothing is written.
+        # Compared to nearest (0.00 != 0.01), every pass would be forced out.
+        assert sent is None
+
+    @respx.mock
     def test_an_unmeasured_level_is_not_reported(self) -> None:
         self._rows([])
         sent = self._run(_at(2026, 11, 1, 12), is_current=True, year=2026, month=11, level=None)

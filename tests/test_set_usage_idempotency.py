@@ -354,6 +354,34 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
         )
 
     @respx.mock
+    def test_a_component_set_to_round_up_is_submitted_rounded_up(self) -> None:
+        # usage_rounding: up bills any usage: 0.0014 goes out as 0.01, not 0.00.
+        self._stub_common()
+        self.backend.backend_components["cpu"]["usage_rounding"] = "up"
+        respx.get(f"{self.BASE_URL}/api/marketplace-component-usages/").respond(200, json=[])
+        respx.get(
+            f"{self.BASE_URL}/api/marketplace-component-user-usages/"
+        ).respond(200, json=[])
+        set_usage_route = respx.post(
+            f"{self.BASE_URL}/api/marketplace-component-usages/set_usage/"
+        ).respond(201, json={})
+
+        proc = self._build_processor()
+        waldur_resource = mock.MagicMock()
+        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.backend_id = "alloc-01"
+
+        proc._submit_total_usage_for_resource(
+            waldur_resource=waldur_resource,
+            total_usage={"cpu": 0.0014},
+            waldur_components=[SimpleNamespace(type_="cpu")],
+            report_date=datetime.datetime(2024, 6, 15, 12, 0, 0, tzinfo=datetime.timezone.utc),
+        )
+
+        body = json.loads(set_usage_route.calls.last.request.content)
+        assert {u["type"]: u["amount"] for u in body["usages"]} == {"cpu": "0.01"}
+
+    @respx.mock
     def test_decimal_amount_from_backend_still_submits(self) -> None:
         # A backend computing in Decimal (to keep partial units off the floor)
         # used to abort the whole report here: the diff line mixed the reported

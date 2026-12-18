@@ -187,6 +187,7 @@ from waldur_site_agent.common import (
     spending_limits,
     structures,
     usage_accrual,
+    usage_rounding,
     utils,
 )
 from waldur_site_agent.common.healthz import touch_heartbeat
@@ -4488,6 +4489,12 @@ class OfferingReportProcessor(OfferingBaseProcessor):
 
         return False
 
+    def _usage_rounding(self, component: str) -> str:
+        """How ``component``'s usage is rounded for Waldur: its ``usage_rounding``."""
+        return usage_rounding.component_rounding(
+            getattr(self.resource_backend, "backend_components", None) or {}, component
+        )
+
     def _submit_total_usage_for_resource(
         self,
         waldur_resource: WaldurResource,
@@ -4551,7 +4558,11 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         # Waldur actually stores: comparing a full-precision value against
         # the persisted 2-decimal record would never match and would force a
         # resubmission (and a downstream signal fan-out) on every cycle.
-        total_usage = {component: round(amount, 2) for component, amount in total_usage.items()}
+        # Each component is rounded the way its usage_rounding asks.
+        total_usage = {
+            component: usage_rounding.round_usage(amount, self._usage_rounding(component))
+            for component, amount in total_usage.items()
+        }
 
         logger.info("Setting usages for %s: %s", waldur_resource.backend_id, total_usage)
         resource_uuid = waldur_resource.uuid.hex
@@ -4743,7 +4754,9 @@ class OfferingReportProcessor(OfferingBaseProcessor):
             )
             # Sent as extra JSON, which a client that predates the field still writes.
             request_body.additional_properties["daily_usages"] = (
-                spending_limits.daily_usage_items(days)
+                spending_limits.daily_usage_items(
+                    days, {component: self._usage_rounding(component) for component in by_day}
+                )
             )
         marketplace_component_usages_set_usage.sync_detailed(
             client=self.waldur_rest_client, body=request_body
@@ -5249,6 +5262,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
                 until=until,
                 max_gap_seconds=cap_from_checkpoint,
                 opening_level=opening_level,
+                rounding=self._usage_rounding(component),
             )
             if accrual.capped_seconds:
                 logger.warning(
@@ -5281,7 +5295,8 @@ class OfferingReportProcessor(OfferingBaseProcessor):
                 or checkpoint.level is None
                 or checkpoint.level != Decimal(str(level))
                 or stored is None
-                or round(float(accrual.total), 2) != round(stored, 2)
+                or usage_rounding.round_usage(accrual.total, self._usage_rounding(component))
+                != round(stored, 2)
                 or (until - checkpoint.at).total_seconds() >= max_gap / 2
             ):
                 outcome.forced.add(component)

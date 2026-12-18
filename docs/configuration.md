@@ -909,13 +909,14 @@ Generated from the code by `scripts/generate_reference_docs.py`; each key has it
 section below.
 
 <!-- BEGIN GENERATED: component-settings -->
-<!-- pyml disable-num-lines 24 line-length -->
+<!-- pyml disable-num-lines 25 line-length -->
 | Key | Type | Required | Default | Description |
 |---|---|---|---|---|
 | [`measured_unit`](#measured_unit) | `str` | yes | — | Unit of measurement (e.g., 'Hours', 'GB') |
 | [`unit_factor`](#unit_factor) | `float` | no | `1.0` | Factor for conversion to backend units |
 | [`unit_factor_reporting`](#unit_factor_reporting) | `float` | no | — | Factor for unit conversion in reporting mode. Falls back to unit_factor if not set. |
 | [`decimal_places`](#decimal_places) | `int` | no | `0` | Decimal places the backend can hold for a limit, after unit_factor; a more precise limit is floored and logged. 0 means integers. |
+| [`usage_rounding`](#usage_rounding) | `str` | no | `nearest` | How reported usage is rounded to the two decimals Waldur stores: 'nearest', or 'up' so that any usage bills at least 0.01. |
 | [`accounting_type`](#accounting_type) | `usage \| limit \| one` | yes | — | Component accounting type |
 | [`label`](#label) | `str` | yes | — | Human-readable label for display |
 | [`limit`](#limit) | `float` | no | — | Component limit value |
@@ -1002,6 +1003,35 @@ section below.
       accounting_type: "limit"
       label: "Storage"
   ```
+
+#### `usage_rounding`
+
+- **Type**: String, `nearest` or `up` (case-insensitive)
+- **Default**: `nearest`
+- **Description**: How the usage reported for this component is rounded to the two decimals Waldur
+  stores. `nearest` is what the agent has always done. `up` rounds every figure up, so any usage
+  bills at least 0.01: with storage billed in TiB-days, 50 MB held for a month accrues 0.0014 and is
+  reported as 0.01 instead of 0.00.
+- **Unknown values**: an unknown value falls back to `nearest` with a warning rather than stopping the agent,
+  since Waldur stores whatever is written into its agent configuration.
+- **Where it applies**: the resource usage sent through `set_usage`, its per-day split
+  (`daily_usages`, whose days then sum to the month rounded up) and the accrual of levels, and the
+  ceph-s3 plugin's own rounding of traffic, requests and croit storage. Per-user usage and
+  per-API-key usage are still rounded to nearest.
+- **Backends that round themselves**: slurm, moab, cscs-dwdi, k8s-ut-namespace, nextcloud and the
+  Waldur federation plugin hand over usage already rounded to nearest, so `up` changes nothing for
+  their components. It is meant for backends that hand over unrounded figures: ceph-s3, and any
+  backend whose levels the agent accrues.
+- **Below 0.000001**: a figure that small is taken as float noise and still reported as 0.00.
+- **Switching mid-period**: from `nearest` to `up` is clean. From `up` back to `nearest`, an
+  accrued figure that was rounded up is read once as an edit made in Waldur, logged, and kept, so
+  that period bills up to 0.01 more.
+- **What it costs**: only the figure sent is rounded. The exact figure stays where it is kept --
+  an accrued component's checkpoint, a backend's counters -- so the excess is at most 0.01 per
+  resource and period however many passes report it. An accrued figure up to 0.01 above the exact
+  total is read back as the agent's own, not as an edit made in Waldur.
+- **With configuration served by Waldur**: set it in the agent configuration's `backend_components`
+  for the component, beside `unit_factor_reporting`.
 
 #### `accounting_type`
 

@@ -32,6 +32,7 @@ from decimal import Decimal
 from waldur_api_client.models.resource import Resource as WaldurResource
 from waldur_site_agent.backend import structures
 from waldur_site_agent.backend.exceptions import BackendError
+from waldur_site_agent.common import usage_rounding
 
 from .access import MAX_REPORTING_FACTOR, reporting_factor
 from .backend import CephS3Backend, _to_usage_units, logger
@@ -308,7 +309,8 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
         return {
             name: _to_usage_units(
                 Decimal(totals.get(field, 0))
-                / Decimal(str(reporting_factor(self.backend_components[name])))
+                / Decimal(str(reporting_factor(self.backend_components[name]))),
+                usage_rounding.component_rounding(self.backend_components, name),
             )
             for name, field in self._traffic.items()
         }
