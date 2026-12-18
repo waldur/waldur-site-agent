@@ -962,8 +962,11 @@ section below.
 - **Type**: Number
 - **Optional**: Yes
 - **Description**: Factor used instead of `unit_factor` when converting backend usage back to
-  Waldur units, falling back to `unit_factor` when unset. Only the CSCS DWDI reporting backends
-  read it; every other backend uses `unit_factor` for both directions.
+  Waldur units, falling back to `unit_factor` when unset. The CSCS DWDI and ceph-s3 reporting
+  backends read it; every other backend uses `unit_factor` for both directions. Waldur stores
+  `unit_factor` as a 32-bit integer (at most 2147483647), so a billed unit of more than about 2.1
+  billion backend units -- a TB-day of storage counted in bytes, 10^12 -- can only be set here.
+  Waldur passes it to the agent from the agent configuration's `backend_components`.
 
 #### `decimal_places`
 

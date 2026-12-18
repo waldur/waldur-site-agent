@@ -186,6 +186,35 @@ class TestComponentValidation:
         )
         assert backend.flavour == RADOSGW
 
+    @pytest.mark.parametrize(
+        "reporting",
+        [1, 0, -5, "1000000000000", True, float("inf"), float("nan"), 2**60 + 1, 1e308],
+    )
+    def test_a_reporting_factor_that_cannot_convert_bytes_is_refused(self, reporting):
+        from waldur_site_agent_ceph_s3.backend import CephS3Backend
+
+        with pytest.raises(ValueError, match="unit_factor_reporting"):
+            CephS3Backend(
+                dict(RADOSGW_SETTINGS), self._storage(unit_factor_reporting=reporting)
+            )
+
+    def test_a_tb_reporting_factor_beside_a_gb_unit_factor_is_accepted(self):
+        """TB-days need 10^12, more than Waldur's 32-bit unit_factor can hold."""
+        from waldur_site_agent_ceph_s3.backend import CephS3Backend
+
+        backend = CephS3Backend(
+            dict(RADOSGW_SETTINGS),
+            self._storage(measured_unit="TB-day", unit_factor_reporting=10**12),
+        )
+        assert backend.flavour == RADOSGW
+
+    def test_an_unset_reporting_factor_falls_back_to_unit_factor(self):
+        from waldur_site_agent_ceph_s3.access import reporting_factor
+
+        assert reporting_factor({"unit_factor": 10**9, "unit_factor_reporting": None}) == 10**9
+        assert reporting_factor({"unit_factor": 10**9}) == 10**9
+        assert reporting_factor({"unit_factor": 10**9, "unit_factor_reporting": 10**12}) == 10**12
+
     def test_the_reporting_backend_is_guarded_by_the_same_check(self):
         """CroitUsageBackend divides by the same factor, so it must not bypass it."""
         from waldur_site_agent_ceph_s3.reporting import CroitUsageBackend

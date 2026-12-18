@@ -398,6 +398,43 @@ nothing, and the metering path divides by 1, reporting byte-days against a GB-da
 price. The backend therefore refuses to construct rather than start and misbill,
 so a missing `unit_factor` fails at agent startup with the component named.
 
+**Billing in TB-days: `unit_factor_reporting`.** The metering divides by
+`unit_factor_reporting` when the component sets one, and by `unit_factor`
+otherwise; ordered ceilings (`max_storage_limit`) always convert with
+`unit_factor`. Waldur stores `unit_factor` as a 32-bit integer, which cannot hold
+10^12, so a TB-day price keeps `unit_factor` at 10^9 -- ceilings stay in whole
+GB, which is finer than whole TB anyway -- and sets the TB factor for metering:
+
+```yaml
+s3_storage:
+  accounting_type: "usage"
+  backend_name: "storage"
+  label: "Storage"
+  measured_unit: "TB-day"
+  unit_factor: 1000000000                 # ordered ceilings, in GB
+  unit_factor_reporting: 1000000000000    # metering, in TB-days
+```
+
+For binary units, TiB-days with ceilings in GiB, use `unit_factor: 1073741824`
+(2^30, which Waldur can store) and `unit_factor_reporting: 1099511627776` (2^40).
+
+With the configuration served by Waldur, `measured_unit` and `unit_factor` are set
+on the offering component and `unit_factor_reporting` in the agent configuration's
+`backend_components`. The offering component then shows a factor of 10^9 beside a
+TB-day unit; that is the ceiling's factor, not a mistake. The same field converts
+the traffic and request components of `rgw_usage`, and croit's series in
+`croit_usage`. Waldur accepts any positive number there; the agent is stricter and
+refuses to start with a factor above 2^60 (an exbibyte, which would report every
+figure as 0.00) or one that turns bytes into something smaller than a byte: above
+1 on a storage component, at least 1 on a traffic or request component.
+
+Changing the billed unit on an offering that already reports is not only a
+configuration change: `rgw_usage` keeps its checkpoint (the month's exact total and
+the last level) in the units it was written in. Make the switch on an offering
+with no usage reported for the current month, or convert that month's rows first.
+Usage is reported to two decimals, so per resource and month the figure is off by
+at most half of 0.01 TB-day (5 GB-days).
+
 Setting `limit_amount`/`limit_period` on this component is harmless but noisy.
 `validate_amount()` only *raises* for non-usage components; for a usage component
 it logs a warning and the report lands anyway. Two things make that warning fire

@@ -23,6 +23,7 @@ from waldur_api_client.models.resource import Resource as WaldurResource
 from waldur_site_agent.backend import structures
 from waldur_site_agent.backend.exceptions import BackendError
 
+from .access import reporting_factor
 from .backend import (
     _MIN_SERIES_POINTS,
     _SECONDS_PER_DAY,
@@ -192,7 +193,7 @@ class CroitUsageBackend(BillingPeriodMixin, CephS3Backend):
     @staticmethod
     def _integrate_gb_days(
         datapoints: list[dict],
-        unit_factor: int,
+        unit_factor: float,
         period_end: int | None = None,
     ) -> Decimal:
         """Area under the storage curve, in component units times days.
@@ -356,7 +357,7 @@ class CroitUsageBackend(BillingPeriodMixin, CephS3Backend):
                     name: _to_usage_units(
                         self._integrate_gb_days(
                             datapoints,
-                            config.get("unit_factor", 1),
+                            reporting_factor(config),
                             period_end=period_end,
                         )
                     )
@@ -448,7 +449,7 @@ class CroitUsageBackend(BillingPeriodMixin, CephS3Backend):
                 sum(
                     (
                         self._integrate_gb_days(
-                            datapoints, config.get("unit_factor", 1), period_end=period_end
+                            datapoints, reporting_factor(config), period_end=period_end
                         )
                         for datapoints in series.values()
                     ),

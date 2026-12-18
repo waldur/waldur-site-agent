@@ -92,6 +92,26 @@ class TestReportingBackendStillMeters:
 
         assert report["user-1"]["TOTAL_ACCOUNT_USAGE"]["s3_storage"] == pytest.approx(1.0)
 
+    def test_the_reporting_factor_integrates_terabyte_days(self):
+        """Two TB held for half a day is one TB-day when billed in TB."""
+        backend = CroitUsageBackend(
+            dict(
+                RADOSGW_SETTINGS,
+                croit_reporting={"api_url": "https://croit.example.org", "token": "t"},
+            ),
+            {"s3_storage": {**COMPONENTS["s3_storage"], "unit_factor_reporting": 10**12}},
+        )
+        series = [
+            {"t": 0, "v": 2_000_000_000_000},
+            {"t": 43200, "v": 2_000_000_000_000},
+        ]
+        with patch.object(
+            backend.croit_client, "get_user_storage_series", return_value=series
+        ):
+            report = backend._collect_usage(["user-1"], 0, 43200)
+
+        assert report["user-1"]["TOTAL_ACCOUNT_USAGE"]["s3_storage"] == pytest.approx(1.0)
+
     def test_an_unreadable_series_is_absent_rather_than_zero(self, usage_backend):
         with patch.object(
             usage_backend.croit_client, "get_user_storage_series", return_value=[]

@@ -79,6 +79,21 @@ class TestAccountUsage:
         assert report == {"waldur-x": {"TOTAL_ACCOUNT_USAGE": {"s3_storage": 10.0}}}
         backend.croit_client.get_user_storage_series.assert_not_called()
 
+    def test_the_buckets_are_summed_in_the_reporting_factors_unit(self):
+        """unit_factor_reporting applies to the per-bucket sum, not only per user."""
+        backend = make_backend()
+        backend.backend_components = {
+            "s3_storage": {**COMPONENTS["s3_storage"], "unit_factor_reporting": 1000 * GB}
+        }
+        backend.client.get_user_buckets.return_value = [{"name": "a"}, {"name": "b"}]
+        backend.croit_client.get_bucket_storage_series.side_effect = (
+            lambda bucket, tenant, start, end: flat(2000 if bucket == "a" else 3000)
+        )
+
+        report = backend._collect_usage(["waldur-x"], 0, 2 * DAY)
+
+        assert report == {"waldur-x": {"TOTAL_ACCOUNT_USAGE": {"s3_storage": 10.0}}}
+
     def test_the_per_user_graph_is_kept_for_plain_users(self):
         backend = make_backend({**RADOSGW_SETTINGS, "croit_reporting": CROIT})
         backend.croit_client.get_user_storage_series.return_value = flat(1)

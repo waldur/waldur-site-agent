@@ -7,6 +7,7 @@ still configured for croit is refused with the steps that move it, rather than
 read as something it is not.
 """
 
+import math
 
 RADOSGW = "radosgw"
 FLAVOURS = (RADOSGW,)
@@ -79,6 +80,27 @@ def validate_settings(backend_settings: dict, flavour: str = RADOSGW) -> None:
         raise ValueError(msg)
 
 
+# The largest reporting factor accepted: an exbibyte (2^60 bytes) per billed unit.
+# Waldur accepts any positive number there, and a factor far beyond any real unit
+# reports every figure as 0.00 -- nothing billed, and nothing to say why.
+MAX_REPORTING_FACTOR = 2**60
+
+
+def reporting_factor(config: dict) -> float:
+    """The divisor that turns measured bytes or operations into billed units.
+
+    ``unit_factor_reporting`` when the component sets one, otherwise
+    ``unit_factor``. The two differ when the billed unit is larger than the one
+    ordered ceilings are given in: Waldur stores ``unit_factor`` as a 32-bit
+    integer, so a TB-day price (10^12 bytes) cannot be expressed through it, while
+    the ceiling keeps converting from GB with ``unit_factor`` = 10^9.
+    """
+    factor = config.get("unit_factor_reporting")
+    if factor is None:
+        factor = config.get("unit_factor", 1)
+    return factor
+
+
 def validate_components(backend_components: dict) -> None:
     """Refuse a storage component whose ``unit_factor`` was never configured.
 
@@ -103,4 +125,17 @@ def validate_components(backend_components: dict) -> None:
                 "bytes back into billed units, so at 1 the cap and the invoice "
                 f"are both wrong by the size of a byte. Got {unit_factor!r}; use "
                 "1000000000 for decimal GB"
+            )
+        reporting = config.get("unit_factor_reporting")
+        if reporting is not None and (
+            isinstance(reporting, bool)
+            or not isinstance(reporting, (int, float))
+            or not math.isfinite(reporting)
+            or not 1 < reporting <= MAX_REPORTING_FACTOR
+        ):
+            raise ValueError(
+                f"The storage component {name!r} has 'unit_factor_reporting' "
+                f"{reporting!r}; it divides the measured bytes into billed units, so "
+                "it must be above 1 and at most 2^60: 1000000000000 for decimal TB, "
+                "1099511627776 for TiB"
             )
