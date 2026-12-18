@@ -100,8 +100,23 @@ class TestConfiguration:
             make_backend(components={"s3_objects": {"backend_name": "objects", "unit_factor": 1}})
 
     def test_a_traffic_component_needs_a_positive_factor(self):
-        with pytest.raises(ValueError, match="positive 'unit_factor'"):
+        with pytest.raises(ValueError, match="'unit_factor'"):
             make_backend(components={"s3_egress": {"backend_name": "bytes_sent", "unit_factor": 0}})
+
+    @pytest.mark.parametrize(
+        "reporting", [0, 0.5, 1e-15, 2**60 + 1, 1e308, float("inf"), float("nan")]
+    )
+    def test_a_traffic_component_needs_a_positive_reporting_factor(self, reporting):
+        with pytest.raises(ValueError, match="unit_factor_reporting"):
+            make_backend(
+                components={
+                    "s3_egress": {
+                        "backend_name": "bytes_sent",
+                        "unit_factor": GB,
+                        "unit_factor_reporting": reporting,
+                    }
+                }
+            )
 
     def test_storage_is_accrued_per_day_or_hour(self):
         assert make_backend().accrued_usage_components() == {"s3_storage": 86400}
@@ -133,6 +148,29 @@ class TestCurrentReport:
             (datetime.datetime(2026, 11, 1, tzinfo=UTC), datetime.datetime(2026, 11, 21, 22, tzinfo=UTC)),
             (datetime.datetime(2026, 11, 21, 22, tzinfo=UTC), datetime.datetime(2026, 11, 21, 23, 41, tzinfo=UTC)),
         ]
+
+    def test_the_reporting_factor_meters_in_terabytes(self):
+        """unit_factor_reporting divides what is measured; unit_factor is left to quotas."""
+        backend = make_backend(
+            components={
+                "s3_storage": {**STORAGE, "unit_factor_reporting": 1000 * GB},
+                "s3_egress": {
+                    "accounting_type": "usage",
+                    "backend_name": "bytes_sent",
+                    "unit_factor": GB,
+                    "unit_factor_reporting": 1000 * GB,
+                },
+            }
+        )
+        backend.client.get_user_buckets.return_value = [
+            {"name": "bkt-one", "size_bytes": 1_600_000_000_000, "logical_bytes": 1_500_000_000_000},
+        ]
+        backend.client.get_usage.side_effect = FakeLog(
+            {datetime.datetime(2026, 11, 3, 10, tzinfo=UTC): (2_340_000_000_000, 0, 0)}
+        )
+        backend._now = lambda: datetime.datetime(2026, 11, 21, 23, 41, tzinfo=UTC)
+        usage = backend._get_usage_report(["res-01"])["res-01"]["TOTAL_ACCOUNT_USAGE"]
+        assert usage == {"s3_storage": 1.5, "s3_egress": 2.34}
 
     def test_allocated_bytes_when_configured(self):
         backend = make_backend({**RADOSGW_SETTINGS, "storage_size": "allocated"})

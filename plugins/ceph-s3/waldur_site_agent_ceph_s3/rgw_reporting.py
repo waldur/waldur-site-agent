@@ -25,6 +25,7 @@ usage log files all of the account's traffic under the account id.
 """
 
 import datetime
+import math
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -32,6 +33,7 @@ from waldur_api_client.models.resource import Resource as WaldurResource
 from waldur_site_agent.backend import structures
 from waldur_site_agent.backend.exceptions import BackendError
 
+from .access import MAX_REPORTING_FACTOR, reporting_factor
 from .backend import CephS3Backend, _to_usage_units, logger
 from .periods import BillingPeriodMixin
 
@@ -138,11 +140,19 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
             field = TRAFFIC_FIELDS.get(str(config.get("backend_name") or ""))
             if field is None:
                 continue
-            unit_factor = config.get("unit_factor", 1)
-            if not isinstance(unit_factor, (int, float)) or unit_factor <= 0:
+            unit_factor = reporting_factor(config)
+            if (
+                isinstance(unit_factor, bool)
+                or not isinstance(unit_factor, (int, float))
+                or not math.isfinite(unit_factor)
+                or not 1 <= unit_factor <= MAX_REPORTING_FACTOR
+            ):
+                # Below one byte or operation per billed unit, a month's traffic
+                # outgrows what the usage figure can hold, and the report fails.
                 raise ValueError(
-                    f"The component {name!r} needs a positive 'unit_factor' (bytes or "
-                    f"operations per billed unit); got {unit_factor!r}"
+                    f"The component {name!r} needs a 'unit_factor' or "
+                    "'unit_factor_reporting' from 1 to 2^60 (bytes or operations per "
+                    f"billed unit); got {unit_factor!r}"
                 )
             self._traffic[name] = field
 
@@ -227,7 +237,7 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
         )
         return {
             name: float(
-                Decimal(held) / Decimal(str(self.backend_components[name].get("unit_factor", 1)))
+                Decimal(held) / Decimal(str(reporting_factor(self.backend_components[name])))
             )
             for name in self._accrued
         }
@@ -298,7 +308,7 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
         return {
             name: _to_usage_units(
                 Decimal(totals.get(field, 0))
-                / Decimal(str(self.backend_components[name].get("unit_factor", 1)))
+                / Decimal(str(reporting_factor(self.backend_components[name])))
             )
             for name, field in self._traffic.items()
         }

@@ -518,6 +518,32 @@ class TestCephS3Backend:
         assert quota["max_objects"] == 42
 
     @patch("waldur_site_agent_ceph_s3.backend.RadosGWClient")
+    def test_the_ceiling_converts_with_unit_factor_not_the_reporting_factor(
+        self,
+        mock_client_class,
+        backend_settings,
+        backend_components,
+        mock_client,
+    ):
+        """Billing in TB-days leaves the ordered ceiling in GB."""
+        mock_client_class.return_value = mock_client
+        components = {
+            name: (
+                {**config, "unit_factor_reporting": 10**12}
+                if config.get("backend_name") == "storage"
+                else config
+            )
+            for name, config in backend_components.items()
+        }
+        backend = CephS3Backend(backend_settings, components)
+        backend.client = mock_client
+
+        backend._apply_bucket_quotas("waldur-u", {"max_storage_limit": 7})
+
+        quota = mock_client.set_user_bucket_quota.call_args.args[1]
+        assert quota["max_size_bytes"] == 7 * 1000000000
+
+    @patch("waldur_site_agent_ceph_s3.backend.RadosGWClient")
     def test_quotas_still_honour_the_pre_rename_keys(
         self,
         mock_client_class,
