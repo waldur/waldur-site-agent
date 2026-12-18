@@ -28,6 +28,7 @@ from waldur_site_agent.backend import (
     structures,
 )
 from waldur_site_agent.backend.exceptions import DuplicateResourceError
+from waldur_site_agent.common import usage_rounding
 
 from .access import (
     resolve_flavour,
@@ -137,8 +138,10 @@ _MIN_SERIES_POINTS = 2
 _SECONDS_PER_DAY = Decimal(86400)
 
 
-def _to_usage_units(value: Decimal) -> float:
+def _to_usage_units(value: Decimal, rounding: str = usage_rounding.NEAREST) -> float:
     """Round a usage figure to the precision Waldur stores and hand it over as a float.
+
+    Half up, or up when the component's ``usage_rounding`` asks for it.
 
     The Decimal stays inside the arithmetic, where it keeps partial units from
     rounding away; every backend hands the reporter plain floats (see moab), and
@@ -151,6 +154,8 @@ def _to_usage_units(value: Decimal) -> float:
     if not value.is_finite():
         msg = f"Refusing to report a non-finite usage figure: {value}"
         raise ValueError(msg)
+    if rounding == usage_rounding.UP:
+        return usage_rounding.round_usage(value, rounding)
     return float(value.quantize(_USAGE_PRECISION, rounding=ROUND_HALF_UP))
 
 

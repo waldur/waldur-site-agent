@@ -27,6 +27,8 @@ from waldur_api_client.models.billing_type_enum import BillingTypeEnum
 from waldur_api_client.models.resource_field_enum import ResourceFieldEnum
 from waldur_api_client.types import UNSET, Unset
 
+from waldur_site_agent.common import usage_rounding
+
 # The periods a limit can be set for, shortest first, as Waldur names them. ``total``
 # never resets (waldur/waldur-mastermind#841).
 DAY = "day"
@@ -158,21 +160,26 @@ def fill_days(
     return filled
 
 
-def daily_usage_items(daily: dict) -> list:
+def daily_usage_items(daily: dict, rounding: dict | None = None) -> list:
     """``daily_usages`` entries for ``{date: {component: usage}}``, two decimals as Waldur keeps.
 
     Rounded cumulatively: each day is the rounded total up to it, less the rounded total
     up to the day before. Waldur's month is the sum of the days, which so equals the
     rounded month total a monthly report sent -- rounding each day alone would lose
-    sub-cent days altogether.
+    sub-cent days altogether. ``rounding`` gives a component's ``usage_rounding``
+    (nearest when absent); rounded up, the days sum to the month total rounded up.
     """
+    rounding = rounding or {}
     items = []
     running: dict = {}
     for date, usages in sorted(daily.items()):
         for component, amount in sorted(usages.items()):
+            mode = rounding.get(component, usage_rounding.NEAREST)
             before = running.get(component, 0.0)
             running[component] = before + float(amount)
-            day = round(running[component], 2) - round(before, 2)
+            day = usage_rounding.round_usage(
+                running[component], mode
+            ) - usage_rounding.round_usage(before, mode)
             items.append({"type": component, "date": date, "amount": f"{day:.2f}"})
     return items
 

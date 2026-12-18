@@ -172,6 +172,27 @@ class TestCurrentReport:
         usage = backend._get_usage_report(["res-01"])["res-01"]["TOTAL_ACCOUNT_USAGE"]
         assert usage == {"s3_storage": 1.5, "s3_egress": 2.34}
 
+    def test_traffic_set_to_round_up_bills_any_bytes(self):
+        backend = make_backend(
+            components={
+                "s3_egress": {
+                    "accounting_type": "usage",
+                    "backend_name": "bytes_sent",
+                    "unit_factor": GB,
+                    "usage_rounding": "up",
+                },
+                "s3_ingress": COMPONENTS["s3_ingress"],
+            }
+        )
+        backend.client.get_usage.side_effect = FakeLog(
+            {datetime.datetime(2026, 11, 3, 10, tzinfo=UTC): (3001249, 3001249, 0)}
+        )
+        backend._now = lambda: datetime.datetime(2026, 11, 21, 23, 41, tzinfo=UTC)
+        usage = backend._get_usage_report(["res-01"])["res-01"]["TOTAL_ACCOUNT_USAGE"]
+        # 0.003 GB each way: rounded up it bills, to nearest it does not.
+        assert usage["s3_egress"] == 0.01
+        assert usage["s3_ingress"] == 0.0
+
     def test_allocated_bytes_when_configured(self):
         backend = make_backend({**RADOSGW_SETTINGS, "storage_size": "allocated"})
         usage = backend._get_usage_report(["res-01"])["res-01"]["TOTAL_ACCOUNT_USAGE"]

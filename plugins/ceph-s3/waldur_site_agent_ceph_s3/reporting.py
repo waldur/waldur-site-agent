@@ -22,6 +22,7 @@ from pathlib import Path
 from waldur_api_client.models.resource import Resource as WaldurResource
 from waldur_site_agent.backend import structures
 from waldur_site_agent.backend.exceptions import BackendError
+from waldur_site_agent.common import usage_rounding
 
 from .access import reporting_factor
 from .backend import (
@@ -359,7 +360,8 @@ class CroitUsageBackend(BillingPeriodMixin, CephS3Backend):
                             datapoints,
                             reporting_factor(config),
                             period_end=period_end,
-                        )
+                        ),
+                        usage_rounding.component_rounding(storage_components, name),
                     )
                     for name, config in storage_components.items()
                 }
@@ -454,7 +456,8 @@ class CroitUsageBackend(BillingPeriodMixin, CephS3Backend):
                         for datapoints in series.values()
                     ),
                     Decimal(0),
-                )
+                ),
+                usage_rounding.component_rounding(storage_components, name),
             )
             for name, config in storage_components.items()
         }

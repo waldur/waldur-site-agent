@@ -26,11 +26,9 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-logger = logging.getLogger(__name__)
+from waldur_site_agent.common import usage_rounding
 
-# Waldur keeps usage to two decimals; a stored figure within half a unit of the
-# description's exact total is the same figure.
-_STORED_PRECISION = Decimal("0.005")
+logger = logging.getLogger(__name__)
 
 _CHECKPOINT = re.compile(
     r"Accrued (?P<total>\d+(?:\.\d+)?) to "
@@ -115,6 +113,7 @@ def accrue(
     until: datetime.datetime,
     max_gap_seconds: int,
     opening_level: float | None = None,
+    rounding: str = usage_rounding.NEAREST,
 ) -> Accrual:
     """Add the level held over the time since the checkpoint to the period's total.
 
@@ -134,6 +133,9 @@ def accrue(
             anywhere in it.
         opening_level: Without a checkpoint, the level the interval was held at, if
             known from elsewhere (the previous month's last checkpoint).
+        rounding: How the component's figure is rounded for Waldur. Rounded up, the
+            stored figure sits up to a whole step above the exact total and is still
+            the agent's own, not someone's edit.
     """
     held = Decimal(str(opening_level if opening_level is not None else level))
     if checkpoint is not None:
@@ -141,7 +143,9 @@ def accrue(
         base = checkpoint.total
         if checkpoint.level is not None:
             held = checkpoint.level
-        if stored_total is not None and abs(base - Decimal(str(stored_total))) > _STORED_PRECISION:
+        if stored_total is not None and not usage_rounding.stored_matches(
+            base, Decimal(str(stored_total)), rounding
+        ):
             # Someone changed the figure in Waldur since; theirs is the one billed.
             logger.warning(
                 "The usage Waldur holds (%s) differs from the accrued total %s; "
