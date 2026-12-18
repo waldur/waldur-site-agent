@@ -24,7 +24,7 @@ import datetime
 import logging
 import re
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 
 from waldur_site_agent.common import usage_rounding
 
@@ -35,6 +35,13 @@ _CHECKPOINT = re.compile(
     r"(?P<at>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))"
     r"(?:, at a level of (?P<level>[0-9.eE+-]+))?"
 )
+
+
+# Twelve decimals: a byte-day when the unit is a TiB-day.
+_CHECKPOINT_QUANTUM = Decimal("0.000000000001")
+# The default 28 digits leave 16 before the point once twelve are after it; Waldur
+# holds usage up to 18 digits, and quantize past the precision raises.
+_CHECKPOINT_CONTEXT = Context(prec=40)
 
 
 @dataclass(frozen=True)
@@ -88,9 +95,13 @@ def format_checkpoint(total: Decimal, at: datetime.datetime, level: float) -> st
     """The description that records a checkpoint, readable by a person too."""
     stamp = at.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
     stamp = stamp.replace("+00:00", "Z")
-    exact = total.quantize(Decimal("0.000001"))
+    # The next pass continues from this text, so it keeps far more digits than
+    # Waldur stores: rounded to six, a pass adding less than 0.0000005 (a small
+    # account in TiB-days, reported every half hour) would add nothing, every time.
+    exact = total.quantize(_CHECKPOINT_QUANTUM, context=_CHECKPOINT_CONTEXT)
     # repr keeps every digit of the level, which the next pass bills at.
-    return f"Accrued {exact} to {stamp}, at a level of {float(level)!r} at that moment"
+    # Fixed-point always: str() of a small Decimal is 0E-12, which no checkpoint reads.
+    return f"Accrued {exact:f} to {stamp}, at a level of {float(level)!r} at that moment"
 
 
 def latest_checkpoint(descriptions: list) -> Checkpoint | None:
