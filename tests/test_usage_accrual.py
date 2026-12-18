@@ -21,7 +21,7 @@ from waldur_api_client.models.offering_component import OfferingComponent
 from tests.fixtures import OFFERING
 from waldur_site_agent.backend.backends import BaseBackend
 from waldur_site_agent.backend.structures import BackendResourceInfo
-from waldur_site_agent.common import processors, usage_accrual
+from waldur_site_agent.common import processors, usage_accrual, usage_rounding
 from waldur_site_agent.common.processors import OfferingReportProcessor
 
 UTC = datetime.timezone.utc
@@ -43,7 +43,7 @@ class TestCheckpoint(unittest.TestCase):
         text = usage_accrual.format_checkpoint(Decimal("12.3456789"), _at(2026, 11, 21, 23, 40), 9.5)
         checkpoint = usage_accrual.parse_checkpoint(text)
         assert checkpoint == usage_accrual.Checkpoint(
-            Decimal("12.345679"), _at(2026, 11, 21, 23, 40), Decimal("9.5")
+            Decimal("12.3456789"), _at(2026, 11, 21, 23, 40), Decimal("9.5")
         )
         assert "Z" in text and "9.5" in text
 
@@ -151,6 +151,42 @@ class TestAccrue(unittest.TestCase):
         checkpoint = usage_accrual.Checkpoint(Decimal(5), _at(2026, 11, 2))
         accrual = self._accrue(stored_total=5.0, checkpoint=checkpoint, until=_at(2026, 11, 1, 23))
         assert accrual.total == Decimal(5) and accrual.elapsed_seconds == 0
+
+
+def test_a_zero_total_is_written_so_the_next_pass_can_read_it() -> None:
+    text = usage_accrual.format_checkpoint(Decimal(0), _at(2026, 11, 1), 0.0)
+    assert text.startswith("Accrued 0.000000000000 to ")
+    assert usage_accrual.parse_checkpoint(text) is not None
+
+
+def test_a_total_as_large_as_waldur_holds_is_still_written() -> None:
+    text = usage_accrual.format_checkpoint(Decimal("123456789012345678.25"), _at(2026, 11, 1), 1.0)
+    checkpoint = usage_accrual.parse_checkpoint(text)
+    assert checkpoint is not None
+    assert checkpoint.total == Decimal("123456789012345678.25")
+
+
+def test_small_passes_add_up_through_the_checkpoint_text() -> None:
+    # 20 MB in TiB, reported every 30 minutes for a day. Each pass adds about
+    # 0.0000004 TiB-day; the next pass reads the total back from the text, so a
+    # total rounded there to six decimals never grows and is never billed.
+    level = 20_000_000 / 2**40
+    start = _at(2026, 12, 1)
+    checkpoint = None
+    for step in range(1, 49):
+        accrual = usage_accrual.accrue(
+            level=level,
+            unit_seconds=86400,
+            stored_total=None,
+            checkpoint=checkpoint,
+            start_without_checkpoint=start,
+            until=start + datetime.timedelta(minutes=30 * step),
+            max_gap_seconds=86400,
+        )
+        checkpoint = usage_accrual.parse_checkpoint(accrual.description)
+    assert checkpoint is not None
+    assert abs(float(checkpoint.total) - level) < 1e-10
+    assert usage_rounding.round_usage(checkpoint.total, usage_rounding.UP) == 0.01
 
 
 class TestProcessorAccrual(unittest.TestCase):

@@ -21,10 +21,10 @@ UsageRounding = Literal["nearest", "up"]
 # What Waldur keeps of a usage figure.
 STEP = Decimal("0.01")
 
-# Rounding up first drops float noise at the precision the accrual checkpoint
-# records, so 0.030000000000000002 -- what 0.03 can come back as from float
-# arithmetic -- is sent as 0.03, not 0.04, and the figure sent is always the
-# checkpoint's own total rounded up.
+# Rounding up first drops float noise at six decimals, so 0.030000000000000002 --
+# what 0.03 can come back as from float arithmetic -- is sent as 0.03, not 0.04.
+# A total below 0.0000005 is taken for noise and sent as 0.00. Finer would let
+# the noise of a large figure (around 1e-8 at a hundred million) bill a step more.
 _NOISE = Decimal("0.000001")
 
 
@@ -50,9 +50,8 @@ def stored_matches(exact: Decimal, stored: Decimal, rounding: str = NEAREST) -> 
     """Whether ``stored`` is what the agent would have written for ``exact``.
 
     Rounded to nearest, it lies within half a step of the exact figure; rounded up,
-    up to a whole step above it -- and the checkpoint's last digit, which the float
-    the figure was rounded from can differ in. A figure outside that was changed by
-    someone else.
+    up to a whole step above it, plus the float noise rounding up drops. A figure
+    outside that was changed by someone else.
     """
     above = STEP + _NOISE if rounding == UP else STEP / 2
     return -STEP / 2 <= stored - exact <= above

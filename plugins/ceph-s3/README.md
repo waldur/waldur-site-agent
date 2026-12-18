@@ -622,10 +622,11 @@ reported.
   checkpoint may lag (see below), so an outage shorter than a day is billed whole.
 - The checkpoint (the exact total and the moment it is accrued to) is kept in
   Waldur, in the usage row's description, for example
-  `Accrued 123.456789 to 2026-11-21T23:40:12Z, at a level of 9.01 at that moment`.
+  `Accrued 123.456789012345 to 2026-11-21T23:40:12Z, at a level of 9.01 at that moment`.
   A restart, a retry or a second agent instance reads the same checkpoint, so
   nothing is counted twice, and rounding to Waldur's two decimals never drifts the
-  sum. If someone changes the figure in Waldur, accrual continues from theirs.
+  sum. The total keeps twelve decimals, so a small account billed in TiB-days, whose
+  passes each add millionths or less, still adds up. If someone changes the figure in Waldur, accrual continues from theirs.
 - The first pass of a month closes the previous month to its last instant at the
   level it measures. That needs `reporting_periods` of 2 or more (the default) and
   a Waldur that still accepts that month's usage; otherwise the month's last
