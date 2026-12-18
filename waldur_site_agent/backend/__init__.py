@@ -4,6 +4,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 from enum import Enum
+from typing import TextIO
 
 import structlog
 
@@ -92,16 +93,18 @@ _configure_structlog()
 logger = structlog.get_logger(__name__)
 
 
-def configure_logger(log_level: str = "INFO") -> None:
+def configure_logger(log_level: str = "INFO", stream: TextIO | None = None) -> None:
     """Configure the logger with the specified log level.
 
     Args:
         log_level: Logging level as a string (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+        stream: Where log lines go; stdout when None. A command whose stdout is
+            its output passes stderr.
     """
     level = getattr(logging, log_level.upper(), logging.INFO)
     _configure_structlog()
 
-    handler = logging.StreamHandler(sys.stdout)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
     handler.setFormatter(
         structlog.stdlib.ProcessorFormatter(
             processor=structlog.processors.JSONRenderer(),

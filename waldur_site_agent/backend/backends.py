@@ -17,7 +17,7 @@ from waldur_api_client.models.project import Project
 from waldur_api_client.models.resource import Resource as WaldurResource
 from waldur_api_client.models.resource_state import ResourceState
 
-from waldur_site_agent.backend import logger, quota, structures, utils
+from waldur_site_agent.backend import logger, quota, software_catalog, structures, utils
 
 if TYPE_CHECKING:
     from waldur_site_agent.common.structures import Offering
@@ -444,6 +444,20 @@ class BaseBackend(ABC):
             Return ``{}`` if historical reporting is not supported.
         """
         return {}
+
+    def get_software_catalog(self) -> software_catalog.SoftwareCatalogReport | None:
+        """Collect the software this backend offers.
+
+        Called by ``report`` mode once per ``software_catalog.interval_hours``,
+        and only when ``backend_settings`` has a ``software_catalog`` section.
+        Override it to publish the cluster's catalogue, built with
+        ``software_catalog.SoftwareCatalogBuilder``, and to report which versions
+        of linked shared catalogues are installed.
+
+        Returns:
+            The report, or None when the backend does not collect software.
+        """
+        return None
 
     def accrued_usage_components(self) -> dict[str, int]:
         """Components this backend reports as a level rather than as a period total.

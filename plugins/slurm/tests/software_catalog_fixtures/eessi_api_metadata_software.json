@@ -1,0 +1,44 @@
+{
+  "timestamp": "2026-10-01T00:00:00",
+  "architectures_map": {"2023.06": ["x86_64/amd/zen3", "x86_64/amd/zen4", "aarch64/neoverse_v1"]},
+  "software": {
+    "GROMACS": {
+      "description": "GROMACS is a versatile package to perform molecular dynamics.",
+      "homepage": "https://www.gromacs.org",
+      "categories": ["bio"],
+      "versions": [
+        {
+          "version": "2024.1",
+          "module": {"module_name": "GROMACS", "module_version": "2024.1-foss-2023b", "full_module_name": "GROMACS/2024.1-foss-2023b"},
+          "required_modules": [{"module_name": "EESSI", "module_version": "2023.06"}],
+          "cpu_arch": ["x86_64/amd/zen3", "aarch64/neoverse_v1"]
+        },
+        {
+          "version": "2024.1",
+          "module": {"module_name": "GROMACS", "module_version": "2024.1-foss-2023b-CUDA-12.1.1"},
+          "required_modules": [{"module_name": "EESSI", "module_version": "2023.06"}],
+          "cpu_arch": ["x86_64/amd/zen4"]
+        },
+        {
+          "version": "2025.0",
+          "module": {"module_name": "GROMACS", "module_version": "2025.0-foss-2025a"},
+          "required_modules": ["EESSI/2025.06"],
+          "cpu_arch": ["x86_64/amd/zen3"]
+        }
+      ]
+    },
+    "SiteTool": {
+      "description": "A tool built locally with EESSI-extend.",
+      "homepage": "",
+      "categories": [],
+      "versions": [
+        {
+          "version": "1.0",
+          "module": {"module_name": "SiteTool", "module_version": "1.0-GCC-13.2.0"},
+          "required_modules": [{"module_name": "EESSI", "module_version": "2023.06"}],
+          "cpu_arch": ["x86_64/amd/zen3"]
+        }
+      ]
+    }
+  }
+}

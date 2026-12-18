@@ -184,6 +184,7 @@ from waldur_site_agent.common import (
     agent_identity_management,
     initial_passwords,
     resource_api_keys,
+    software_catalog,
     spending_limits,
     structures,
     usage_accrual,
@@ -4347,7 +4348,8 @@ class OfferingReportProcessor(OfferingBaseProcessor):
 
         Fetches all OK and ERRED resources for the offering and processes
         each one to collect and report usage data to Waldur. Includes
-        error handling for individual resource failures.
+        error handling for individual resource failures. Then publishes the
+        offering's software catalogue when it is configured and due.
         """
         logger.info(
             "Processing offering %s (%s)",
@@ -4387,13 +4389,12 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         )
         if not waldur_resources:
             logger.info("No resources to process")
-            return
+        else:
+            logger.info(
+                "Fetched %s resources under %s offering", len(waldur_resources), self.offering.name
+            )
 
-        logger.info(
-            "Fetched %s resources under %s offering", len(waldur_resources), self.offering.name
-        )
-
-        for index, waldur_resource in enumerate(waldur_resources):
+        for index, waldur_resource in enumerate(waldur_resources or []):
             if index % _HEARTBEAT_BATCH_SIZE == 0:
                 touch_heartbeat()
             try:
@@ -4404,6 +4405,11 @@ class OfferingReportProcessor(OfferingBaseProcessor):
                     waldur_resource.backend_id,
                     e,
                 )
+
+        # After this offering's usage, so a slow collection or import cannot hold it up.
+        software_catalog.collect_and_publish(
+            self.offering, self.resource_backend, self.waldur_rest_client
+        )
 
     def _process_resource_with_retries(
         self,
