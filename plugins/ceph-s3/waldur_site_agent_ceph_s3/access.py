@@ -9,6 +9,8 @@ read as something it is not.
 
 import math
 
+from waldur_site_agent_ceph_s3.schemas import MAX_STORAGE_REPORTING_FACTOR
+
 RADOSGW = "radosgw"
 FLAVOURS = (RADOSGW,)
 
@@ -81,9 +83,10 @@ def validate_settings(backend_settings: dict, flavour: str = RADOSGW) -> None:
 
 
 # The largest reporting factor accepted: an exbibyte (2^60 bytes) per billed unit.
-# Waldur accepts any positive number there, and a factor far beyond any real unit
-# reports every figure as 0.00 -- nothing billed, and nothing to say why.
-MAX_REPORTING_FACTOR = 2**60
+# A factor far beyond any real unit reports every figure as 0.00 -- nothing
+# billed, and nothing to say why. The component schema gives Waldur the same
+# bound, so it refuses such a factor on save.
+MAX_REPORTING_FACTOR = MAX_STORAGE_REPORTING_FACTOR
 
 
 def reporting_factor(config: dict) -> float:

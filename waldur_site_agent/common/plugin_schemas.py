@@ -7,7 +7,7 @@ Pydantic models for validating plugin-specific configuration fields.
 from __future__ import annotations
 
 from importlib.metadata import entry_points
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.fields import FieldInfo
@@ -84,6 +84,52 @@ class PluginComponentSchema(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")  # Plugin schemas should be explicit
+
+
+def unset_by_default(schema: dict[str, Any]) -> None:
+    """Leave ``"default": null`` out of a field that takes no null.
+
+    Absent means unset; a form built from the schema would otherwise fill in a
+    null that the same schema refuses.
+    """
+    schema.pop("default", None)
+
+
+class CoreComponentSchema(BaseModel):
+    """The component fields the agent core reads for every backend.
+
+    Waldur holds them in an offering's agent configuration (``backend_components``)
+    next to the plugin's own fields, and checks them against this schema, which
+    the plugin catalogue exports as ``core_component_schema``. The fields of the
+    offering component itself (unit, ``unit_factor``, limits) are Waldur's and
+    are not listed. ``BackendComponent`` reads the same fields; the agent stays
+    more lenient there, for configurations written before this schema.
+    """
+
+    # Absent means unset, so no field takes null: an error then names the
+    # allowed range or values instead of "does not match any allowed form".
+    model_config = ConfigDict(extra="allow")
+
+    unit_factor_reporting: float = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=unset_by_default,
+        gt=0,
+        allow_inf_nan=False,
+        description="Factor that converts measured usage into billed units; "
+        "unit_factor when unset.",
+    )
+    decimal_places: int = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=unset_by_default,
+        ge=0,
+        description="Decimal places the backend can hold for a limit, after unit_factor.",
+    )
+    usage_rounding: Literal["nearest", "up"] = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=unset_by_default,
+        description="How reported usage is rounded to the two decimals Waldur stores: "
+        "'nearest', or 'up' so that any usage bills at least 0.01.",
+    )
 
 
 class PluginBackendSettingsSchema(BaseModel):

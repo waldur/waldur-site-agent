@@ -1,5 +1,9 @@
 """Describe the installed plugins for Waldur: roles, settings and component schemas.
 
+``core_component_schema`` describes the component fields the agent core reads for
+any backend (``usage_rounding``, ``unit_factor_reporting``, ``decimal_places``);
+each plugin's ``component_schema`` describes only what that plugin adds.
+
 Waldur offers a list of backends per role and validates an offering's non-secret
 backend settings before any agent has connected, so it needs this description
 ahead of time rather than from a running agent. ``waldur_site_export_plugin_catalogue``
@@ -26,8 +30,8 @@ from typing import Any
 from waldur_site_agent.common import plugin_schemas, structures, utils
 
 # Bumped when the shape of the document changes, so Waldur can refuse one it
-# does not understand.
-CATALOGUE_VERSION = 1
+# does not understand. 2 added core_component_schema.
+CATALOGUE_VERSION = 2
 
 USERNAME_MANAGEMENT_ROLE = "username_management"
 
@@ -158,6 +162,8 @@ def build_catalogue() -> dict[str, Any]:
         "offering_secret_fields": [
             path for path in secret_paths(offering_schema) if "." not in path
         ],
+        # The component fields every backend reads, checked whatever the plugins.
+        "core_component_schema": plugin_schemas.CoreComponentSchema.model_json_schema(),
         "plugins": [plugins[name] for name in sorted(plugins)],
     }
 

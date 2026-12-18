@@ -1,4 +1,4 @@
-"""Backend settings schema for the ceph_s3, croit_usage and rgw_usage backends.
+"""Backend settings and component schemas for the ceph_s3, croit_usage and rgw_usage backends.
 
 Users are managed through RGW Admin Ops; ``settings.validate_settings`` enforces
 the required keys at backend construction, and refuses croit's former management
@@ -10,12 +10,62 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from waldur_site_agent.common.plugin_schemas import (
     SECRET,
     SENSITIVE,
     CommonBackendSettingsSchema,
+    PluginComponentSchema,
+    unset_by_default,
 )
+
+# The highest unit_factor_reporting a storage component takes: access.py refuses
+# the offering past it, and the component schema tells Waldur.
+MAX_STORAGE_REPORTING_FACTOR = 2**60
+
+
+class CephS3ComponentSchema(PluginComponentSchema):
+    """The component fields the ceph-s3 backends read beyond the core ones.
+
+    Open: the core fields (``usage_rounding``, ``unit_factor_reporting``) sit
+    in the same component. On the storage component Waldur also checks
+    ``unit_factor_reporting`` against the range ``access.validate_components``
+    enforces, so an offering it would refuse cannot be saved.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {"backend_name": {"const": "storage"}},
+                        "required": ["backend_name"],
+                    },
+                    "then": {
+                        "properties": {
+                            "unit_factor_reporting": {
+                                "type": "number",
+                                "exclusiveMinimum": 1,
+                                "maximum": MAX_STORAGE_REPORTING_FACTOR,
+                            }
+                        }
+                    },
+                }
+            ]
+        },
+    )
+
+    backend_name: str = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=unset_by_default,
+        description="What the component meters: storage, or a traffic or request counter.",
+    )
+    accrual_unit: Literal["day", "hour"] = Field(
+        default=None,  # type: ignore[assignment]
+        json_schema_extra=unset_by_default,
+        description="Storage only (rgw_usage): bill GB-days or GB-hours; day when unset.",
+    )
 
 
 class CroitReportingSettings(BaseModel):
