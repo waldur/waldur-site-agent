@@ -477,6 +477,58 @@ def test_catalogue_is_stamped_with_versions() -> None:
         assert plugin["roles"]
 
 
+def test_catalogue_carries_the_core_component_schema() -> None:
+    catalogue = plugin_catalogue.build_catalogue()
+
+    assert catalogue["catalogue_version"] == 2
+    schema = catalogue["core_component_schema"]
+    assert schema == plugin_schemas.CoreComponentSchema.model_json_schema()
+    # Open: the plugin's own fields sit in the same component.
+    assert schema["additionalProperties"] is True
+    assert set(schema["properties"]) == {"unit_factor_reporting", "decimal_places", "usage_rounding"}
+    # Absent means unset: no field takes null, so an error names the rule broken,
+    # and none offers a null default a form would fill in.
+    for prop in schema["properties"].values():
+        assert "anyOf" not in prop
+        assert "default" not in prop
+
+
+def test_core_component_fields_are_ones_the_agent_reads() -> None:
+    schema = plugin_schemas.CoreComponentSchema.model_json_schema()
+    assert set(schema["properties"]) <= set(structures.BackendComponent.model_fields)
+
+
+def test_every_value_the_core_schema_allows_is_taken_as_is_by_the_agent() -> None:
+    schema = plugin_schemas.CoreComponentSchema.model_json_schema()
+    for value in schema["properties"]["usage_rounding"]["enum"]:
+        component = structures.BackendComponent(
+            measured_unit="GB", accounting_type="usage", label="Storage", usage_rounding=value
+        )
+        assert component.usage_rounding == value
+
+
+@pytest.mark.parametrize(
+    ("fields", "valid"),
+    [
+        ({"usage_rounding": "up"}, True),
+        ({"usage_rounding": "ceil"}, False),
+        ({"unit_factor_reporting": 1_099_511_627_776}, True),
+        ({"unit_factor_reporting": 0}, False),
+        ({"unit_factor_reporting": -3}, False),
+        ({"decimal_places": 2}, True),
+        ({"decimal_places": -1}, False),
+        ({"backend_name": "storage", "anything_a_plugin_reads": 1}, True),
+    ],
+)
+def test_core_component_schema_checks_the_core_fields_only(fields, valid) -> None:
+    try:
+        plugin_schemas.CoreComponentSchema(**fields)
+        accepted = True
+    except ValidationError:
+        accepted = False
+    assert accepted is valid
+
+
 def test_main_writes_the_catalogue(tmp_path) -> None:
     output = tmp_path / "catalogue.json"
 

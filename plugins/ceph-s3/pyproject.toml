@@ -28,6 +28,11 @@ croit_usage = "waldur_site_agent_ceph_s3.reporting:CroitUsageBackend"
 # from bucket statistics, traffic and requests from the usage log. No croit needed.
 rgw_usage = "waldur_site_agent_ceph_s3.rgw_reporting:RgwUsageBackend"
 
+[project.entry-points."waldur_site_agent.component_schemas"]
+ceph_s3 = "waldur_site_agent_ceph_s3.schemas:CephS3ComponentSchema"
+croit_usage = "waldur_site_agent_ceph_s3.schemas:CephS3ComponentSchema"
+rgw_usage = "waldur_site_agent_ceph_s3.schemas:CephS3ComponentSchema"
+
 [project.entry-points."waldur_site_agent.backend_settings_schemas"]
 ceph_s3 = "waldur_site_agent_ceph_s3.schemas:CephS3BackendSettingsSchema"
 croit_usage = "waldur_site_agent_ceph_s3.schemas:CephS3BackendSettingsSchema"
