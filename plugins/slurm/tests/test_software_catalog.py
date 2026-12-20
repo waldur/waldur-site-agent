@@ -10,6 +10,7 @@ import httpx
 import pytest
 import respx
 from waldur_site_agent.backend.exceptions import BackendError
+from waldur_site_agent.common import healthz
 from waldur_site_agent_slurm import software_catalog
 from waldur_site_agent_slurm.backend import SlurmBackend
 from waldur_site_agent_slurm.schemas import (
@@ -265,8 +266,8 @@ class TestRunWithHeartbeat:
     def test_touches_the_heartbeat_while_it_runs_and_stops_at_the_timeout(self):
         script = "import time; time.sleep(5)"
 
-        with mock.patch.object(software_catalog, "HEARTBEAT_INTERVAL_SECONDS", 0.1):
-            with mock.patch.object(software_catalog, "touch_heartbeat") as heartbeat:
+        with mock.patch.object(healthz, "HEARTBEAT_INTERVAL_SECONDS", 0.1):
+            with mock.patch.object(healthz, "touch_heartbeat") as heartbeat:
                 with pytest.raises(subprocess.TimeoutExpired):
                     software_catalog.run_with_heartbeat([sys.executable, "-c", script], 0.5)
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,6 +39,9 @@ HEARTBEAT_PATH = "/tmp/waldur-site-agent-heartbeat"  # noqa: S108
 # stalled one looking alive. Set a distinct path per process.
 HEARTBEAT_PATH_ENV = "WALDUR_SITE_AGENT_HEARTBEAT_PATH"
 DEFAULT_MAX_AGE = 300  # seconds
+# How often a command that is still running touches the heartbeat; well below
+# DEFAULT_MAX_AGE, so a slow but live command never fails the liveness probe.
+HEARTBEAT_INTERVAL_SECONDS = 30
 # Kept below the probe's own timeoutSeconds: the API client otherwise defaults
 # to a 600s timeout, so a stalled Waldur blocks the probe process until the
 # kubelet kills it, which reads as a failure with no diagnostics.
@@ -54,6 +58,54 @@ def heartbeat_path() -> str:
 def touch_heartbeat(path: str | None = None) -> None:
     """Update the heartbeat file mtime. Called from main loops."""
     Path(path or heartbeat_path()).write_text(str(time.time()))
+
+
+def run_with_heartbeat(
+    args: list[str],
+    timeout_seconds: float,
+    *,
+    merge_stderr: bool = False,
+    errors: str = "strict",
+) -> str:
+    """Run a command and return its stdout, touching the heartbeat while it runs.
+
+    A command may legitimately take longer than the liveness probe allows
+    between heartbeats, so the heartbeat is touched every
+    ``HEARTBEAT_INTERVAL_SECONDS`` until it ends. ``timeout_seconds`` still
+    bounds it: a command that hangs is killed then, and the heartbeat goes
+    stale only if the caller hangs afterwards. Raises like
+    ``subprocess.run(check=True, timeout=...)``; with ``merge_stderr`` stderr
+    is folded into the returned stdout, as ``stderr=subprocess.STDOUT`` does.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    with subprocess.Popen(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+        encoding="utf-8",
+        errors=errors,
+    ) as process:
+        while True:
+            try:
+                touch_heartbeat()
+            except OSError:
+                # A one-off CLI run as another user cannot write the agent's
+                # heartbeat file; that must not fail the command itself.
+                logger.debug("Could not touch the heartbeat file", exc_info=True)
+            remaining = deadline - time.monotonic()
+            try:
+                stdout, stderr = process.communicate(
+                    timeout=max(min(HEARTBEAT_INTERVAL_SECONDS, remaining), 0.01)
+                )
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    process.kill()
+                    process.communicate()
+                    raise subprocess.TimeoutExpired(args, timeout_seconds) from None
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
+    return stdout
 
 
 def check_liveness(max_age: int = DEFAULT_MAX_AGE, path: str | None = None) -> bool:

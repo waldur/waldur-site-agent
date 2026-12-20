@@ -107,6 +107,9 @@ Every key the plugin reads. Keys not listed here are ignored.
   allocation account itself) or `none` (leave it to slurmdbd). See
   [Upgrading](docs/upgrading.md#default_account_policy).
 - `slurm_bin_path` (default: `/usr/bin`) — Directory holding the SLURM binaries.
+- `command_timeout_seconds` (default: `600`) — Seconds one SLURM command may run before it is killed
+  and reported as failed. The liveness heartbeat is kept fresh meanwhile, so a longer value is safe
+  under Kubernetes; raise it where a month's `sacct` usage query takes longer.
 - `cluster_name` (default: unset) — Scope every command / REST payload to one cluster. Required in
   REST mode.
 - `execution_mode` (default: `cli`) — `cli` or `rest`.

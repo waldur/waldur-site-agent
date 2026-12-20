@@ -557,6 +557,15 @@ class SlurmBackendSettingsSchema(HomedirSettingsSchema):
         ),
         json_schema_extra=SENSITIVE,
     )
+    command_timeout_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Seconds one SLURM command (sacctmgr, sacct, ...) may run before it is "
+            "killed and reported as failed (default 600). Raise it on a cluster "
+            "where a month's sacct usage query takes longer"
+        ),
+    )
     rest_api: SlurmRestApiConfig | None = Field(
         default=None,
         description="slurmrestd connection settings, required when execution_mode is 'rest'",

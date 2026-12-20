@@ -86,7 +86,7 @@ markdown.cmd = "uvx prek run pymarkdown --all-files"
 markdown.help = "Run markdown checks"
 
 [tool.ruff]
-exclude = ["ci/override.conf.py"]
+exclude = ["ci/override.conf.py", "semgrep/"]
 target-version = "py310"
 lint.extend-select = ["UP"]
 lint.select = ["ALL"]

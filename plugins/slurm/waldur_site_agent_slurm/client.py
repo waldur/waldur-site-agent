@@ -52,8 +52,11 @@ class SlurmClient(SlurmClientInterface):
         slurm_bin_path: str = "/usr/bin",
         cluster_name: str | None = None,
         usage_tres_source: UsageTresSource = UsageTresSource.REQUESTED,
+        command_timeout_seconds: float | None = None,
     ) -> None:
         """Inits SLURM-related data."""
+        if command_timeout_seconds is not None:
+            self.command_timeout_seconds = command_timeout_seconds
         self.slurm_tres = slurm_tres
         self.slurm_bin_path = slurm_bin_path
         self.cluster_name = cluster_name
@@ -149,7 +152,7 @@ class SlurmClient(SlurmClientInterface):
             f'organization="{self._sanitize_sacctmgr_value(organization)}"',
         ]
         if parent_name:
-            parts.append(f'parent="{parent_name}"')
+            parts.append(f'parent="{self._sanitize_sacctmgr_value(parent_name)}"')
         return self._execute_command(parts)
 
     def get_account_parent(self, account: str) -> str | None:
@@ -180,8 +183,26 @@ class SlurmClient(SlurmClientInterface):
                 return parts[parent_col].strip() or None
         return None
 
+    # Characters that end or split an unquoted sacctmgr value: a comma makes a
+    # list, whitespace, quotes and "=" start another argument or key.
+    _UNSAFE_ACCOUNT_NAME = re.compile(r"""[\s,"'=]""")
+
+    @classmethod
+    def _check_account_name(cls, value: str) -> str:
+        """Refuse an account name that sacctmgr would not read as one name.
+
+        Unlike ``_sanitize_sacctmgr_value`` this does not rewrite the value: a
+        cleaned-up name would address a different account.
+        """
+        if not value or cls._UNSAFE_ACCOUNT_NAME.search(value):
+            msg = f"Invalid SLURM account name: {value!r}"
+            raise BackendError(msg)
+        return value
+
     def set_account_parent(self, account: str, new_parent: str) -> str:
         """Reparent a SLURM account under new_parent."""
+        self._check_account_name(account)
+        self._check_account_name(new_parent)
         return self._execute_command(
             ["modify", "account", "where", f"name={account}", "set", f"parent={new_parent}"]
         )
@@ -195,6 +216,8 @@ class SlurmClient(SlurmClientInterface):
         modified" there; ``add account`` with a parent (and the cluster filter)
         adds the missing association and leaves the account record as it is.
         """
+        self._check_account_name(account)
+        self._check_account_name(parent)
         return self._execute_command(["add", "account", account, f"parent={parent}"])
 
     def delete_all_users_from_account(self, name: str) -> str:
@@ -652,8 +675,12 @@ class SlurmClient(SlurmClientInterface):
         immediate: bool = True,
         parsable: bool = True,
         silent: bool = False,
+        timeout: float | None = None,
     ) -> str:
-        """Constructs and executes a command with the given parameters."""
+        """Constructs and executes a command with the given parameters.
+
+        ``timeout`` overrides ``command_timeout_seconds`` for this one command.
+        """
         if immediate and command_name not in self._COMMAND_SUPPORTS_IMMEDIATE:
             raise ValueError(
                 f"--immediate is not supported by {command_name}. "
@@ -678,8 +705,11 @@ class SlurmClient(SlurmClientInterface):
             account_command.append("--immediate")
         account_command.extend(command)
         self.executed_commands.append(" ".join(account_command))
+        # Passed only when set, so that execute_command keeps the call shape
+        # (command, silent=...) the plugin's test doubles stand in for.
+        extra = {"timeout": timeout} if timeout is not None else {}
         try:
-            return self.execute_command(account_command, silent=silent)
+            return self.execute_command(account_command, silent=silent, **extra)
         except BackendError as e:
             if command and command[0] == "modify" and "Nothing modified" in str(e):
                 # Real sacctmgr prints "Nothing modified" on stdout but exits 1

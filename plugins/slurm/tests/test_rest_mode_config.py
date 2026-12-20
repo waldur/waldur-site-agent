@@ -1,5 +1,7 @@
 """Tests for REST execution mode selection and configuration validation."""
 
+from unittest.mock import patch
+
 import pytest
 from pydantic import ValidationError
 from waldur_site_agent.backend.exceptions import BackendError
@@ -76,6 +78,30 @@ class TestBackendClientSelection:
         backend = SlurmBackend(settings, {})
         assert backend.client.usage_tres_source is UsageTresSource.ALLOCATED
 
+    @pytest.mark.parametrize("execution_mode", ["cli", "rest"])
+    def test_command_timeout_reaches_the_cli_client(self, execution_mode):
+        settings = {
+            **BASE_SETTINGS,
+            "cluster_name": "testcluster",
+            "execution_mode": execution_mode,
+            "rest_api": dict(REST_API_SETTINGS),
+            "command_timeout_seconds": 1800,
+        }
+        client = SlurmBackend(settings, {}).client
+        cli = client._cli if isinstance(client, SlurmRestClient) else client
+        assert cli.command_timeout_seconds == 1800
+
+    def test_per_command_timeout_is_passed_through(self):
+        client = SlurmClient({})
+        with patch.object(client, "execute_command", return_value="") as execute:
+            client._execute_command(["show", "account"], timeout=3600)
+            assert execute.call_args.kwargs["timeout"] == 3600
+            client._execute_command(["show", "account"])
+            assert "timeout" not in execute.call_args.kwargs
+
+    def test_command_timeout_defaults_to_the_base_client_value(self):
+        assert SlurmBackend(dict(BASE_SETTINGS), {}).client.command_timeout_seconds == 600
+
     def test_unknown_usage_tres_source_raises(self):
         settings = {**BASE_SETTINGS, "usage_tres_source": "alloc"}
         with pytest.raises(BackendError, match="Unknown SLURM usage_tres_source 'alloc'"):
@@ -118,6 +144,11 @@ class TestSchemaValidation:
     def test_invalid_usage_tres_source_rejected(self):
         with pytest.raises(ValidationError):
             SlurmBackendSettingsSchema(**BASE_SETTINGS, usage_tres_source="billing")
+
+    @pytest.mark.parametrize("value", [0, -5])
+    def test_non_positive_command_timeout_rejected(self, value):
+        with pytest.raises(ValidationError):
+            SlurmBackendSettingsSchema(**BASE_SETTINGS, command_timeout_seconds=value)
 
     def test_invalid_execution_mode_rejected(self):
         with pytest.raises(ValidationError):

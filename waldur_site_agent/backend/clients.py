@@ -8,16 +8,36 @@ from waldur_site_agent.backend.exceptions import (
     BackendError,
 )
 from waldur_site_agent.backend.structures import Association, ClientResource
+from waldur_site_agent.common.healthz import run_with_heartbeat
 
 
 class BaseClient:
     """Generic cli-client for a backend communication."""
 
-    def execute_command(self, command: list[str], silent: bool = False) -> str:
-        """Execute command on backend."""
+    # Upper bound on one backend command. Generous, because a usage query
+    # (sacct over a month of jobs) can legitimately take minutes; the point is
+    # that a command blocked on an unreachable daemon ends instead of stalling
+    # the agent's loop for good. The heartbeat is touched while a command runs,
+    # so a value above the liveness probe's max age is safe. A client class or
+    # instance can set its own value.
+    command_timeout_seconds: float = 600
+
+    def execute_command(
+        self, command: list[str], silent: bool = False, timeout: float | None = None
+    ) -> str:
+        """Execute command on backend.
+
+        ``timeout`` overrides ``command_timeout_seconds`` for this one call.
+        """
+        timeout = self.command_timeout_seconds if timeout is None else timeout
         try:
             logger.debug("Executing command: %s", " ".join(command))
-            return subprocess.check_output(command, stderr=subprocess.STDOUT, encoding="utf-8")
+            return run_with_heartbeat(command, timeout, merge_stderr=True)
+        except subprocess.TimeoutExpired as e:
+            # run_with_heartbeat has already killed the process.
+            if not silent:
+                logger.error('Command "%s" did not finish within %s seconds.', command, timeout)
+            raise BackendError(f"Command did not finish within {timeout} seconds") from e
         except subprocess.CalledProcessError as e:
             stdout = e.output or ""
             lines = stdout.splitlines()
