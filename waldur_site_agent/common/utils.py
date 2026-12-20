@@ -158,7 +158,14 @@ waldur_api_client_info = [
     }
 ]
 
-DEPENDENCIES = backend_packages + username_backend_packages + waldur_api_client_info
+# A package that registers several backends has one entry point each: report
+# it once.
+DEPENDENCIES = list(
+    {
+        (dependency["package"], dependency["version"]): dependency
+        for dependency in backend_packages + username_backend_packages + waldur_api_client_info
+    }.values()
+)
 
 
 def log_versions(configuration: structures.WaldurAgentConfiguration) -> None:
