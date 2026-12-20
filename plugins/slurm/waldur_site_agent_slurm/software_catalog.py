@@ -24,7 +24,6 @@ import json
 import os
 import re
 import subprocess
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -38,7 +37,7 @@ from waldur_site_agent.backend.software_catalog import (
     SoftwareCatalogBuilder,
     SoftwareCatalogReport,
 )
-from waldur_site_agent.common.healthz import touch_heartbeat
+from waldur_site_agent.common.healthz import run_with_heartbeat
 from waldur_site_agent_slurm.schemas import (
     ContainersSource,
     EessiSource,
@@ -47,9 +46,6 @@ from waldur_site_agent_slurm.schemas import (
 )
 
 EESSI_METADATA_TIMEOUT_SECONDS = 60
-# How often a long-running spider touches the liveness heartbeat.
-HEARTBEAT_INTERVAL_SECONDS = 30
-
 # An EasyBuild module version: <release>-<toolchain>-<toolchain version>[-<suffix>].
 # Toolchain names may hold hyphens (intel-compilers), each part starting with a letter.
 _EASYBUILD_VERSION = re.compile(
@@ -109,7 +105,8 @@ def run_spider(source: LmodSpiderSource) -> dict[str, Any]:
         raise BackendError(msg)
     args = [command, "-o", "spider-json", ":".join(source.modulepath)]
     try:
-        stdout = run_with_heartbeat(args, source.timeout_seconds)
+        logger.debug("Executing command: %s", " ".join(args))
+        stdout = run_with_heartbeat(args, source.timeout_seconds, errors="replace")
     except FileNotFoundError as e:
         msg = f"Lmod spider not found: {e}"
         raise BackendError(msg) from e
@@ -128,35 +125,6 @@ def run_spider(source: LmodSpiderSource) -> dict[str, Any]:
 
 def _has_entries(directory: Path) -> bool:
     return directory.is_dir() and any(directory.iterdir())
-
-
-def run_with_heartbeat(args: list[str], timeout_seconds: float) -> str:
-    """Run a command and return its stdout, touching the heartbeat while it runs.
-
-    A large module tree can take spider longer than the liveness probe allows
-    between heartbeats. Raises like ``subprocess.run(check=True, timeout=…)``.
-    """
-    logger.debug("Executing command: %s", " ".join(args))
-    deadline = time.monotonic() + timeout_seconds
-    with subprocess.Popen(
-        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace"
-    ) as process:
-        while True:
-            touch_heartbeat()
-            remaining = deadline - time.monotonic()
-            try:
-                stdout, stderr = process.communicate(
-                    timeout=max(min(HEARTBEAT_INTERVAL_SECONDS, remaining), 0.01)
-                )
-                break
-            except subprocess.TimeoutExpired:
-                if time.monotonic() >= deadline:
-                    process.kill()
-                    process.communicate()
-                    raise
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
-    return stdout
 
 
 def _text(value: Any) -> str:  # noqa: ANN401

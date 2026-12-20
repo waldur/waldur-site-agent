@@ -16,7 +16,8 @@ repos:
     - id: ruff
       args: [--fix]
       files: \.py$        # only run on Python files
-      exclude: ^(.*tests/|scripts/)
+      # semgrep/ holds rule fixtures, which break rules on purpose.
+      exclude: ^(.*tests/|scripts/|semgrep/)
 
   - repo: https://github.com/jackdewinter/pymarkdown
     rev: v0.9.30
@@ -30,7 +31,7 @@ repos:
     hooks:
       - id: mypy
         name: "run mypy"
-        exclude: ^(docs/plugin-template/|plugins/.*/tests/|ci/)
+        exclude: ^(docs/plugin-template/|plugins/.*/tests/|ci/|semgrep/)
         additional_dependencies:
           - "types-requests"
           - "types-PyYaml"
@@ -43,6 +44,25 @@ repos:
 
   - repo: local
     hooks:
+      - id: semgrep
+        name: run Semgrep guardrails
+        entry: semgrep scan --config semgrep/ --metrics=off --no-git-ignore --error --quiet
+        language: python
+        files: \.py$
+        exclude: (^|/)tests/|^semgrep/
+        additional_dependencies:
+          # Same version as waldur-mastermind's Semgrep hooks and CI job.
+          - "semgrep==1.189.0"
+
+      - id: semgrep-test
+        name: run Semgrep rule unit tests
+        entry: semgrep --test --metrics=off semgrep/
+        language: python
+        pass_filenames: false
+        files: ^semgrep/
+        additional_dependencies:
+          - "semgrep==1.189.0"
+
       - id: mermaid-validate
         name: validate mermaid diagrams
         entry: node scripts/validate_mermaid.mjs

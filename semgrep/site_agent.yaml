@@ -1,0 +1,106 @@
+# Guardrails ruff cannot express. Each rule's fixture lines are in
+# site_agent.py next to this file; `semgrep --test semgrep/` runs them.
+#
+# Ruff (lint.select = ["ALL"]) already covers the generic cases, so they are
+# not repeated here: shell=True and os.system (S602/S605), a literal
+# verify=False (S501), and timeout=None on a module-level httpx call (S113).
+rules:
+  - id: subprocess-without-timeout
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Pass `timeout=` to every subprocess call. A backend CLI that hangs
+      (sacctmgr waiting on slurmdbd, say) otherwise blocks the agent's loop:
+      under Kubernetes the stale heartbeat restarts the pod over and over,
+      and under systemd nothing notices at all.
+    paths:
+      exclude: ["**/tests/**"]
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(...)
+          - pattern: subprocess.call(...)
+          - pattern: subprocess.check_call(...)
+          - pattern: subprocess.check_output(...)
+          - pattern: $P.communicate(...)
+          - pattern: $P.wait(...)
+      - pattern-not: subprocess.$F(..., timeout=$T, ...)
+      - pattern-not: $P.communicate(..., timeout=$T, ...)
+      - pattern-not: $P.communicate($IN, $T)
+      - pattern-not: $P.wait(..., timeout=$T, ...)
+      - pattern-not: $P.wait($T)
+      # Reaping a process just killed: it has already exited.
+      - pattern-not-inside: |
+          $P.kill()
+          ...
+      # communicate()/wait() only matter on a Popen.
+      - pattern-either:
+          - pattern-inside: subprocess.$F(...)
+          - pattern-inside: |
+              with subprocess.Popen(...) as $P:
+                ...
+          - pattern-inside: |
+              $P = subprocess.Popen(...)
+              ...
+
+  - id: tls-verification-default-off
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate verification must default to on, so that it is off
+      only where an operator turned it off in configuration. Default every
+      verify setting to True. Settings named the other way round
+      (skip_verify, insecure_skip_tls_verify) are not matched: their safe
+      default is False.
+    paths:
+      exclude: ["**/tests/**"]
+    pattern-either:
+      - patterns:
+          - pattern: $D.get($KEY, False)
+          - metavariable-regex:
+              metavariable: $KEY
+              regex: (?i)^["'](?![a-z_]*(skip|insecure|disable|no_verify))[a-z_]*verify[a-z_]*["']$
+      - patterns:
+          - pattern-either:
+              - pattern: "$NAME: bool = False"
+              - pattern: "$NAME: bool = Field(False, ...)"
+              - pattern: "$NAME: bool = Field(default=False, ...)"
+              - pattern: "$NAME: bool | None = False"
+              - pattern: "$NAME: bool | None = Field(False, ...)"
+              - pattern: "$NAME: bool | None = Field(default=False, ...)"
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i)^(?![a-z_]*(skip|insecure|disable|no_verify))[a-z_]*verify[a-z_]*$
+      - pattern: $X.verify_ssl = False
+
+  - id: httpx-timeout-disabled
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This turns off httpx's default timeout, so a stalled backend blocks the
+      agent forever. Pass a number of seconds.
+    paths:
+      exclude: ["**/tests/**"]
+    pattern-either:
+      - pattern: httpx.Timeout(None)
+      - patterns:
+          - pattern: $C.$M(..., timeout=None, ...)
+          # Module-level httpx calls are ruff's S113. The method names are
+          # HTTP verbs, so a non-HTTP `queue.get(timeout=None)` also matches;
+          # there are none today.
+          - pattern-not: httpx.$M(...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(get|post|put|patch|delete|head|options|request|stream|send)$
+
+  - id: sacctmgr-quoted-value-unsanitized
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A quoted sacctmgr value (`key="..."`) must go through
+      `_sanitize_sacctmgr_value()`: a `"` in the value closes the quote and
+      the rest of it becomes further sacctmgr arguments.
+    paths:
+      include: ["plugins/slurm/**", "semgrep/site_agent.py"]
+      exclude: ["**/tests/**"]
+    pattern-regex: >-
+      f(['"])[A-Za-z_]+="\{(?!(self\.)?_sanitize_sacctmgr_value\()[^}]+\}"\1

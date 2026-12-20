@@ -93,6 +93,7 @@ def create_slurm_client(backend_settings: dict, slurm_tres: dict) -> SlurmClient
     """Build the SLURM client an offering's backend_settings describe.
 
     The one place that turns ``slurm_bin_path``, ``cluster_name``,
+    ``command_timeout_seconds``,
     ``execution_mode``, ``rest_api`` and ``usage_tres_source`` into a client,
     shared by the backend and the account diagnostics CLI so both talk to the
     same SLURM.
@@ -100,12 +101,14 @@ def create_slurm_client(backend_settings: dict, slurm_tres: dict) -> SlurmClient
     slurm_bin_path = backend_settings.get("slurm_bin_path", "/usr/bin")
     cluster_name: str | None = backend_settings.get("cluster_name")
     usage_tres_source = parse_usage_tres_source(backend_settings)
+    command_timeout_seconds: float | None = backend_settings.get("command_timeout_seconds")
     if parse_execution_mode(backend_settings) is not ExecutionMode.REST:
         return SlurmClient(
             slurm_tres,
             slurm_bin_path=slurm_bin_path,
             cluster_name=cluster_name,
             usage_tres_source=usage_tres_source,
+            command_timeout_seconds=command_timeout_seconds,
         )
 
     rest_settings = backend_settings.get("rest_api")
@@ -136,6 +139,7 @@ def create_slurm_client(backend_settings: dict, slurm_tres: dict) -> SlurmClient
         cluster_name=cluster_name,
         slurm_bin_path=slurm_bin_path,
         usage_tres_source=usage_tres_source,
+        command_timeout_seconds=command_timeout_seconds,
     )
 
 

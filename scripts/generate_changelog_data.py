@@ -16,27 +16,41 @@ import sys
 from datetime import date
 
 
-def run_command(cmd, cwd=None):
-    """Run command and return stdout. Returns empty string on failure."""
+# Upper bound on one git command; a log over a release range takes seconds.
+GIT_TIMEOUT_SECONDS = 120
+
+
+def run_command(args, cwd=None):
+    """Run a command given as an argument list and return its stdout.
+
+    Returns an empty string on failure. No shell is involved, so a ref name is
+    only ever an argument to git.
+    """
     try:
         result = subprocess.run(
-            cmd,
-            shell=True,
+            args,
             cwd=cwd,
             capture_output=True,
             text=True,
             check=True,
+            timeout=GIT_TIMEOUT_SECONDS,
         )
         return result.stdout.strip()
     except subprocess.CalledProcessError as e:
-        print(f"Command failed: {cmd}", file=sys.stderr)
+        print(f"Command failed: {' '.join(args)}", file=sys.stderr)
         if e.stderr:
             print(f"  stderr: {e.stderr.strip()}", file=sys.stderr)
+        return ""
+    except subprocess.TimeoutExpired:
+        print(
+            f"Command timed out after {GIT_TIMEOUT_SECONDS}s: {' '.join(args)}",
+            file=sys.stderr,
+        )
         return ""
 
 
 def get_repo_root():
-    root = run_command("git rev-parse --show-toplevel")
+    root = run_command(["git", "rev-parse", "--show-toplevel"])
     if not root:
         print("Error: not inside a git repository", file=sys.stderr)
         sys.exit(1)
@@ -47,15 +61,15 @@ def ref_exists(ref, cwd):
     """Check whether a git ref (tag, branch, commit) exists."""
     try:
         subprocess.run(
-            f"git rev-parse --verify {ref}",
-            shell=True,
+            ["git", "rev-parse", "--verify", "--end-of-options", ref],
             cwd=cwd,
             capture_output=True,
             text=True,
             check=True,
+            timeout=GIT_TIMEOUT_SECONDS,
         )
         return True
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return False
 
 
@@ -141,11 +155,18 @@ def categorize_commit(subject, changed_files):
 def collect_commits(prev_ref, current_ref, cwd):
     """Return list of commit dicts between prev_ref..current_ref."""
     fmt = "%h|%s|%an|%ad|%b%x00"
-    cmd = (
-        f"git log {prev_ref}..{current_ref} "
-        f"--pretty=format:'{fmt}' --date=short --no-merges"
+    output = run_command(
+        [
+            "git",
+            "log",
+            f"--pretty=format:{fmt}",
+            "--date=short",
+            "--no-merges",
+            "--end-of-options",
+            f"{prev_ref}..{current_ref}",
+        ],
+        cwd=cwd,
     )
-    output = run_command(cmd, cwd=cwd)
     if not output:
         return []
 
@@ -177,7 +198,8 @@ def collect_commits(prev_ref, current_ref, cwd):
 def get_commit_files(commit_hash, cwd):
     """Return list of files changed in a single commit."""
     output = run_command(
-        f"git diff-tree --no-commit-id --name-only -r {commit_hash}", cwd=cwd
+        ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "--end-of-options", commit_hash],
+        cwd=cwd,
     )
     if not output:
         return []
@@ -191,7 +213,9 @@ def get_commit_files(commit_hash, cwd):
 
 def aggregate_stats(prev_ref, current_ref, cwd):
     """Return dict with files_changed, lines_added, lines_removed."""
-    numstat = run_command(f"git diff --numstat {prev_ref}..{current_ref}", cwd=cwd)
+    numstat = run_command(
+        ["git", "diff", "--numstat", "--end-of-options", f"{prev_ref}..{current_ref}"], cwd=cwd
+    )
     files_changed = 0
     lines_added = 0
     lines_removed = 0

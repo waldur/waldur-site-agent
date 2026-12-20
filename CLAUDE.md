@@ -88,6 +88,13 @@ so manual tagging still works.
   `additional_dependencies` (a test checks they match): the hook
   types the handlers with it, so mypy flags a key the contract does
   not declare.
+- **Semgrep guardrails**: `semgrep/site_agent.yaml` holds rules ruff
+  cannot express (a timeout on every subprocess, TLS verification
+  defaulting to on, no disabled httpx timeouts, sanitized quoted
+  sacctmgr values). `semgrep/site_agent.py` is the fixture that
+  `semgrep --test semgrep/` runs, so it breaks the rules on purpose and
+  ruff and mypy skip it. Both run as pre-commit hooks, and so in the
+  `Run linters` job.
 - **Structured logging**: JSON format via structlog to stdout.
 - **Test config**: CI copies
   `examples/waldur-site-agent-config.yaml.example` to

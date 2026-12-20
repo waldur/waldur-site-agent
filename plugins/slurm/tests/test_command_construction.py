@@ -813,6 +813,26 @@ class TestDescriptionSanitization:
         assert "\r" not in cmd
         assert 'description="line one line two line three"' in cmd
 
+    def test_parent_name_sanitized_in_create_resource(self, client):
+        """A quote in the parent name cannot close parent="..." and add arguments."""
+        client.create_resource("acct1", "desc", "org", parent_name='p1" fairshare="999')
+        assert 'parent="p1 fairshare=999"' in client.executed_commands[0]
+
+    @pytest.mark.parametrize("bad", ["a,b", 'p1" fairshare="999', "p 1", "p=1", "p'1", ""])
+    @pytest.mark.parametrize("method", ["set_account_parent", "add_account_association"])
+    def test_unquoted_parent_writes_refuse_unsafe_names(self, client, method, bad):
+        """An account name that would split into several sacctmgr values is refused."""
+        with pytest.raises(BackendError, match="Invalid SLURM account name"):
+            getattr(client, method)("acct1", bad)
+        with pytest.raises(BackendError, match="Invalid SLURM account name"):
+            getattr(client, method)(bad, "parent1")
+        assert client.executed_commands == []
+
+    def test_unquoted_parent_writes_accept_ordinary_names(self, client):
+        client.set_account_parent("hpc_acct-1", "p_proj.2")
+        client.add_account_association("hpc_acct-1", "p_proj.2")
+        assert len(client.executed_commands) == 2
+
     def test_quotes_and_whitespace_stripped(self, client):
         """Quotes are removed and whitespace runs collapsed."""
         assert client._sanitize_sacctmgr_value('a "quote"\t and\n\n newlines') == "a quote and newlines"

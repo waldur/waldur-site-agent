@@ -143,6 +143,7 @@ class SlurmRestClient(SlurmClientInterface):
         slurm_bin_path: str = "/usr/bin",
         transport: httpx.BaseTransport | None = None,
         usage_tres_source: UsageTresSource = UsageTresSource.REQUESTED,
+        command_timeout_seconds: float | None = None,
     ) -> None:
         """Init REST transport, auth settings and the internal CLI client.
 
@@ -154,6 +155,7 @@ class SlurmRestClient(SlurmClientInterface):
             slurm_bin_path: path to SLURM binaries for delegated CLI calls.
             transport: optional httpx transport override (used by tests).
             usage_tres_source: which job TRES usage is billed on, as in CLI mode.
+            command_timeout_seconds: limit on one delegated CLI command.
         """
         if not cluster_name:
             msg = "cluster_name is required when SLURM execution_mode is 'rest'"
@@ -191,6 +193,7 @@ class SlurmRestClient(SlurmClientInterface):
             slurm_bin_path=slurm_bin_path,
             cluster_name=cluster_name,
             usage_tres_source=usage_tres_source,
+            command_timeout_seconds=command_timeout_seconds,
         )
 
     @property
