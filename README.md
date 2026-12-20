@@ -59,7 +59,7 @@ waldur_site_agent -m <mode> -c <config-file>
 
 ### Command-line tools
 
-<!-- pyml disable-num-lines 13 line-length -->
+<!-- pyml disable-num-lines 14 line-length -->
 | Command | Purpose |
 | ------- | ------- |
 | `waldur_site_agent` | Run the agent in one mode |
@@ -71,6 +71,7 @@ waldur_site_agent -m <mode> -c <config-file>
 | `waldur_sync_resource_limits` | Reconcile resource limits once — by default the backend's limits are written to Waldur |
 | `waldur_site_test_order` | Generate an order from a template and run it through a mock (or, with `--use-real-backend`, the real) backend |
 | `waldur_site_load_historical_usage` | Backfill historical usage into Waldur |
+| `waldur_site_agent_software_catalog` | Collect the software catalogue now and publish it to Waldur, or print it with `--dry-run` |
 | `waldur_site_report` | Run one usage report and exit |
 | `waldur_site_export_plugin_catalogue` | Write the catalogue of installed plugins (roles, settings and component schemas, secret settings) that Waldur vendors; see [Secret settings and roles](docs/configuration-validation.md#secret-settings-and-roles-the-plugin-catalogue) |
 
@@ -150,6 +151,8 @@ For operators deploying the agent:
 - [Deployment Guide](docs/deployment.md)
 - [Running in Docker](docs/docker.md) - the container image, one container per mode, TLS and health checks
 - [Selling Ceph S3 storage](docs/ceph-s3-guide.md) - a walkthrough from cluster preparation to a consumer's first upload
+- [Reliability and Recovery](docs/reliability.md) - what heals by itself, how fast, what needs a person
+  and what to watch
 - [Event Mode: Broker Failures and Recovery](docs/event-mode-broker-failures.md) - what the agent does
   when RabbitMQ or its queue fails, how long recovery takes, and what it logs
 - [Upgrading Guide](docs/upgrading.md)
