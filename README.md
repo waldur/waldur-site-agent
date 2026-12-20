@@ -151,6 +151,8 @@ For operators deploying the agent:
 - [Deployment Guide](docs/deployment.md)
 - [Running in Docker](docs/docker.md) - the container image, one container per mode, TLS and health checks
 - [Selling Ceph S3 storage](docs/ceph-s3-guide.md) - a walkthrough from cluster preparation to a consumer's first upload
+- [Reliability and Recovery](docs/reliability.md) - what heals by itself, how fast, what needs a person
+  and what to watch
 - [Event Mode: Broker Failures and Recovery](docs/event-mode-broker-failures.md) - what the agent does
   when RabbitMQ or its queue fails, how long recovery takes, and what it logs
 - [Upgrading Guide](docs/upgrading.md)
