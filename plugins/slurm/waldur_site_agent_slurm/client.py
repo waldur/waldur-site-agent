@@ -10,6 +10,7 @@ from waldur_site_agent.backend import logger
 from waldur_site_agent.backend import utils as backend_utils
 from waldur_site_agent.backend.exceptions import (
     BackendError,
+    DuplicateResourceError,
 )
 from waldur_site_agent.backend.structures import Association, ClientResource
 from waldur_site_agent_slurm.interface import SlurmClientInterface
@@ -153,7 +154,15 @@ class SlurmClient(SlurmClientInterface):
         ]
         if parent_name:
             parts.append(f'parent="{self._sanitize_sacctmgr_value(parent_name)}"')
-        return self._execute_command(parts)
+        try:
+            return self._execute_command(parts)
+        except BackendError as e:
+            # Adding an account that exists is SLURM_NO_CHANGE_IN_DATA: sacctmgr
+            # prints "Already existing account <name> on cluster <cluster>" and
+            # exits 1. The name is taken, which is not a failure of the order.
+            if "Already existing account" in str(e):
+                raise DuplicateResourceError(name) from e
+            raise
 
     def get_account_parent(self, account: str) -> str | None:
         """Return the current parent account name for the given account, or None if not found.

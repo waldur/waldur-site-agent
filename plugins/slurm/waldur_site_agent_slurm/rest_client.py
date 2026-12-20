@@ -30,7 +30,7 @@ import httpx
 
 from waldur_site_agent.backend import logger
 from waldur_site_agent.backend import utils as backend_utils
-from waldur_site_agent.backend.exceptions import BackendError
+from waldur_site_agent.backend.exceptions import BackendError, DuplicateResourceError
 from waldur_site_agent.backend.structures import Association, ClientResource
 from waldur_site_agent_slurm.client import (
     _PARTITION_NAME_RE,
@@ -68,6 +68,8 @@ _ACTIVE_JOB_STATES = frozenset(
 )
 
 _HTTP_UNAUTHORIZED = 401
+# slurmrestd's answer to SLURM_NO_CHANGE_IN_DATA: nothing was added or changed.
+_HTTP_NOT_MODIFIED = 304
 
 # Every TRES list of the ASSOC record (data_parser parsers.c ASSOC). slurmrestd
 # treats an association POST as the association's complete TRES state: a list
@@ -251,6 +253,7 @@ class SlurmRestClient(SlurmClientInterface):
         query: dict[str, str] | None = None,
         body: dict | None = None,
         allow_errors: bool = False,
+        not_modified: BackendError | None = None,
     ) -> dict:
         """Send a request to slurmrestd and return the parsed JSON body.
 
@@ -265,6 +268,9 @@ class SlurmRestClient(SlurmClientInterface):
         slurmrestd answers a missing entity with an 'Unable to find …'
         error rather than an empty list, which would otherwise turn a
         "does it exist?" check into a crash.
+
+        ``not_modified`` is raised when slurmrestd answers 304, for a request
+        whose caller must tell "nothing changed" from success.
         """
         request_repr = f"{method} {path}" + (f"?{urlencode(query)}" if query else "")
         self._executed_commands.append(request_repr)
@@ -285,6 +291,9 @@ class SlurmRestClient(SlurmClientInterface):
         except httpx.HTTPError as e:
             msg = f"slurmrestd request failed ({request_repr}): {e}"
             raise BackendError(msg) from e
+
+        if not_modified is not None and response.status_code == _HTTP_NOT_MODIFIED:
+            raise not_modified
 
         try:
             payload = response.json()
@@ -570,7 +579,14 @@ class SlurmRestClient(SlurmClientInterface):
             "association_condition": condition,
             "account": {"description": description, "organization": organization},
         }
-        self._request("POST", self._db("accounts_association/"), body=body)
+        # An account that exists is left alone and answered with a 304: the name
+        # is taken, and the account is not this caller's.
+        self._request(
+            "POST",
+            self._db("accounts_association/"),
+            body=body,
+            not_modified=DuplicateResourceError(name),
+        )
         return name
 
     def delete_resource(self, name: str) -> str:

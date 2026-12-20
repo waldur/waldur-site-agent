@@ -41,6 +41,19 @@ UNKNOWN_BACKEND_TYPE = "unknown"
 # reached from two threads can never see the other's flag.
 _PULL_STATE = threading.local()
 
+# One lock per backend resource name, shared by every backend of the process.
+# Event mode handles each offering's orders on a thread of its own, and two
+# offerings of one cluster can derive the same name for one project's
+# allocations: without the lock both can find the name free and both create it.
+_CREATE_LOCKS: dict[str, threading.Lock] = {}
+_CREATE_LOCKS_GUARD = threading.Lock()
+
+
+def _create_lock(resource_backend_id: str) -> threading.Lock:
+    """The lock that serialises the creation of resources with this name."""
+    with _CREATE_LOCKS_GUARD:
+        return _CREATE_LOCKS.setdefault(resource_backend_id, threading.Lock())
+
 
 def _pull_include_usage() -> bool:
     """Whether the pull running on this thread wants the usage report (True outside one)."""
@@ -1160,14 +1173,24 @@ class BaseBackend(ABC):
             self.backend_type,
             resource_backend_id,
         )
-        if self.client.get_resource(resource_backend_id) is None:
-            self.client.create_resource(
-                name=resource_backend_id,
-                description=resource_name,
-                organization=resource_organization,
-                parent_name=resource_parent_name,
-            )
-            return True
+        with _create_lock(resource_backend_id):
+            if self.client.get_resource(resource_backend_id) is None:
+                try:
+                    self.client.create_resource(
+                        name=resource_backend_id,
+                        description=resource_name,
+                        organization=resource_organization,
+                        parent_name=resource_parent_name,
+                    )
+                except DuplicateResourceError:
+                    # Created by someone else since the check: another agent
+                    # process, or another tool on the cluster.
+                    logger.info(
+                        "The resource with ID %s was created in the cluster meanwhile",
+                        resource_backend_id,
+                    )
+                    return False
+                return True
         logger.info("The resource with ID %s already exists in the cluster", resource_backend_id)
         return False  # Return False if resource isn't created
 
