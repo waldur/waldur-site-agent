@@ -63,8 +63,9 @@ the move to quorum queues is described where it applies.
 Messages published while the agent is not consuming wait in the queue, as long as the queue's node
 is up. Nothing is lost by the agent being away, unless it stays away for more than an hour (TTL)
 or more than 10 000 messages pile up. Messages Waldur tries to publish while the queue's node is
-down are not stored anywhere; the periodic reconciliation (`RECONCILIATION_PERIOD_MINUTES`,
-default 60) catches up on orders and memberships missed that way.
+down are not stored anywhere. They are made up by the agent's periodic reconciliation
+(`RECONCILIATION_PERIOD_MINUTES`, default 60) and by Waldur, which sends again the orders and
+resources an agent has not acted on; see [Reliability and Recovery](reliability.md).
 
 ### The queue's node goes down
 
@@ -236,10 +237,11 @@ queue and `STOMP_UNHEALTHY_AFTER_MINUTES` set to 3:
 
 ## Settings
 
-<!-- pyml disable-num-lines 6 line-length -->
+<!-- pyml disable-num-lines 7 line-length -->
 | Variable | Default | Effect |
 |---|---|---|
 | `WALDUR_SITE_AGENT_STOMP_UNHEALTHY_AFTER_MINUTES` | `15` | How long a consumer may stay down before liveness fails |
 | `WALDUR_SITE_AGENT_STOMP_HANDLER_STUCK_AFTER_MINUTES` | `30` | How long one message handler may run before its queue counts as down |
 | `WALDUR_SITE_AGENT_HEARTBEAT_PATH` | `/tmp/waldur-site-agent-heartbeat` | The heartbeat file the liveness check reads |
 | `WALDUR_SITE_AGENT_RECONCILIATION_PERIOD_MINUTES` | `60` | How often orders, memberships and resources are reconciled with Waldur regardless of events |
+| `WALDUR_SITE_AGENT_RESOURCE_STATUS_RECONCILIATION_MINUTES` | `60` | How often every resource's paused/downscaled status is applied again; `0` turns it off |
