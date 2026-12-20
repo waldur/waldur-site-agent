@@ -42,11 +42,12 @@ class Cluster:
     """Accounts of one cluster, created the way slurmrestd does: add or update.
 
     ``get_resource`` waits after reading, so two creations that are not serialised
-    both find a name free.
+    both find a name free. An account keeps its description and organization,
+    which the agent reads to tell whose an account it did not create is.
     """
 
     def __init__(self) -> None:
-        self.accounts: dict[str, str] = {}
+        self.accounts: dict[str, ClientResource] = {}
         self.lock = threading.Lock()
 
     def client(self) -> MagicMock:
@@ -54,15 +55,20 @@ class Cluster:
 
         def get_resource(name: str) -> ClientResource | None:
             with self.lock:
-                description = self.accounts.get(name)
+                account = self.accounts.get(name)
             time.sleep(0.05)
-            if description is None:
-                return None
-            return ClientResource(name=name, description=description, organization="")
+            return account
 
-        def create_resource(name: str, description: str, **_: Any) -> str:  # noqa: ANN401
+        def create_resource(
+            name: str,
+            description: str,
+            organization: str,
+            parent_name: str | None = None,  # noqa: ARG001
+        ) -> str:
             with self.lock:
-                self.accounts[name] = description
+                self.accounts[name] = ClientResource(
+                    name=name, description=description, organization=organization
+                )
             return name
 
         client.get_resource.side_effect = get_resource
@@ -149,12 +155,12 @@ class TestOneAgent:
 
         assert all(isinstance(backend_id, str) for backend_id in backend_ids), backend_ids
         assert len(set(backend_ids)) == 3
-        # Each account was created once, for its own order.
-        assert {cluster.accounts[backend_id] for backend_id in backend_ids} == {
-            "alloc-0",
-            "alloc-1",
-            "alloc-2",
-        }
+        # Each account was created once, for its own order: it carries that
+        # order's name and marker, not another's.
+        for (backend, resource), backend_id in zip(orders, backend_ids, strict=True):
+            assert cluster.accounts[backend_id].description == (
+                backend._get_backend_resource_description(resource)
+            )
 
     def test_without_the_lock_the_orders_share_an_account(self, monkeypatch):
         """The control: the cluster double does reproduce the race."""
@@ -171,15 +177,29 @@ class TestAnotherCreator:
     """An account created by someone else between the check and the create."""
 
     def test_the_order_moves_on_to_the_next_name(self):
+        """The account SLURM reports is another resource's.
+
+        Its marker is not this order's, so the order does not take it over.
+        """
         client = MagicMock()
-        client.get_resource.return_value = None
         client.get_association.return_value = None
+        others: dict[str, ClientResource] = {}
+
+        def get_resource(name: str) -> ClientResource | None:
+            return others.get(name)
 
         def create_resource(name: str, **_: Any) -> str:  # noqa: ANN401
             if name == "a-proj":
+                # Created by someone else after the agent found the name free.
+                others[name] = ClientResource(
+                    name=name,
+                    description="other waldur-resource-uuid0123456789abcdef",
+                    organization="p-proj",
+                )
                 raise DuplicateResourceError(name)
             return name
 
+        client.get_resource.side_effect = get_resource
         client.create_resource.side_effect = create_resource
 
         assert _create(_backend(client), _resource("alloc")) == "a-proj-0"
