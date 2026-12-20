@@ -24,6 +24,7 @@ from waldur_api_client.types import UNSET
 from waldur_site_agent_slurm.backend import SlurmBackend
 
 from waldur_site_agent.backend.exceptions import BackendError, DuplicateResourceError
+from waldur_site_agent.backend.structures import ClientResource
 from waldur_site_agent.common.processors import OfferingBaseProcessor
 
 _CPU_COMPONENTS = {
@@ -126,6 +127,7 @@ class TestPrerequisitesNamedAfterAcceptedId:
         ldap = _ldap_client(backend)
         backend._setup_project_directory = MagicMock()
         backend._create_backend_resource = MagicMock(side_effect=[True, True, False])
+        backend.client.get_resource.return_value = ClientResource(name="a-sibling")
 
         with pytest.raises(DuplicateResourceError):
             backend.create_resource_with_id(_waldur_resource(), "a-sibling", None)
@@ -142,7 +144,7 @@ class TestUniquenessRetry:
     def _run(self, backend: SlurmBackend) -> tuple[Any, MagicMock]:
         accounts: set[str] = set()
         backend.client.get_resource.side_effect = lambda name: (
-            {"name": name} if name in accounts else None
+            ClientResource(name=name) if name in accounts else None
         )
         backend.client.create_resource.side_effect = lambda name, **_: accounts.add(name)
         _stub_limits_and_post_create(backend)

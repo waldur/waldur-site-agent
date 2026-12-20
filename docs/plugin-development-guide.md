@@ -229,6 +229,9 @@ backend needs custom behavior.
 | Method | Default | When to override |
 |---|---|---|
 | `_on_backend_resource_created` | No-op | Create what is addressed by the backend ID later (group, directory, QoS) |
+| `_is_created_for` | Return `False` | Let a rerun adopt what an interrupted order created |
+| `_get_backend_resource_description` | Resource name | Record the resource's uuid for `_is_created_for` |
+| `_on_backend_resource_adopted` | Calls `_on_backend_resource_created` | Finish an interrupted creation |
 | `post_create_resource` | No-op | Post-creation setup; set `resource.backend_metadata` to push data to Waldur |
 | `_pre_delete_resource` | No-op | Pre-deletion cleanup (cancel jobs) |
 | `post_delete_resource` | No-op | Post-deletion cleanup (e.g., remove child offerings linked to the resource) |
@@ -1247,6 +1250,13 @@ user_context)`, from three places:
 The base implementation creates the resource under the id it is given,
 which is right for backends where the agent names things (SLURM accounts,
 LDAP groups, Harbor projects).
+
+An order can stop after the resource is created and before Waldur stores its id:
+the agent restarts, or the Waldur API is down. The order then runs again without a
+`backend_id`, and finds its own resource in the way. Record the Waldur resource's
+uuid on what you create, in the same request if the system allows it, and override
+`_is_created_for` to check it. Without that the rerun takes the next candidate name
+and creates a second resource, or fails. `plugins/slurm` and `plugins/harbor` do this.
 
 **If your system assigns its own ids** (cloud VMs, droplets, remote orders),
 override both:

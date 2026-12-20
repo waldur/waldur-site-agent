@@ -17,7 +17,7 @@ from waldur_site_agent.backend import (
     logger,
 )
 from waldur_site_agent.backend import utils as backend_utils
-from waldur_site_agent.backend.exceptions import BackendError
+from waldur_site_agent.backend.exceptions import BackendError, BackendNotReadyError
 from waldur_site_agent.backend.software_catalog import SETTINGS_KEY, SoftwareCatalogReport
 from waldur_site_agent.backend.structures import BackendResourceInfo
 from waldur_site_agent.common.component_mapping import ComponentMapper
@@ -37,6 +37,11 @@ from waldur_site_agent_slurm.schemas import (
 # silently resolving to the "common" branch and charging users to the default
 # account.
 _VALID_DEFAULT_ACCOUNT_POLICIES = frozenset({"common", "individual", "none"})
+
+# Ends the description of every allocation account, followed by the Waldur
+# resource's uuid. slurmdbd stores it in the request that creates the account, so
+# an allocation account never exists without it.
+ACCOUNT_MARKER_PREFIX = "waldur-resource-"
 
 
 def _get_ldap_client(ldap_settings: dict):  # type: ignore[no-untyped-def]  # noqa: ANN202
@@ -319,6 +324,56 @@ class SlurmBackend(backends.BaseBackend):
                     )
             else:
                 self._setup_account_qos(resource_backend_id)
+
+    @staticmethod
+    def _account_marker(waldur_resource: WaldurResource) -> str:
+        """Text that ties a SLURM account to its Waldur resource."""
+        resource_uuid = waldur_resource.uuid
+        uuid_hex = getattr(resource_uuid, "hex", None) or str(resource_uuid).replace("-", "")
+        return f"{ACCOUNT_MARKER_PREFIX}{uuid_hex}".lower()
+
+    def _get_backend_resource_description(self, waldur_resource: WaldurResource) -> str:
+        """The resource's name, then its marker, written as the account is created."""
+        return f"{waldur_resource.name} {self._account_marker(waldur_resource)}"
+
+    def _is_created_for(self, resource_backend_id: str, waldur_resource: WaldurResource) -> bool:
+        """Whether this is an allocation account of this resource's project, with its marker.
+
+        Users choose the names that descriptions are made of, and could write
+        another resource's marker into one. In an allocation's description only the
+        end counts, which the agent writes. Customer and project accounts have no
+        marker, so they are told apart by their organization: it is their own name,
+        while an allocation's is its project account.
+        """
+        try:
+            account = self.client.get_resource(resource_backend_id)
+        except BackendError as e:
+            msg = f"Cannot read SLURM account {resource_backend_id} to tell whose it is: {e}"
+            raise BackendNotReadyError(msg) from e
+        if account is None:
+            # It existed a moment ago. slurmrestd lookups also answer None on errors.
+            msg = f"Cannot read SLURM account {resource_backend_id} to tell whose it is"
+            raise BackendNotReadyError(msg)
+        project_account = self._get_project_backend_id(waldur_resource.project_slug).lower()
+        if (
+            resource_backend_id.lower() == project_account
+            or (account.organization or "").strip().lower() != project_account
+        ):
+            return False
+        description = (account.description or "").strip().lower()
+        return description.endswith(self._account_marker(waldur_resource))
+
+    def _on_backend_resource_adopted(
+        self, resource_backend_id: str, waldur_resource: WaldurResource
+    ) -> None:
+        """Repeat the steps of a new account, and attach its QoS in any case.
+
+        ``_setup_account_qos`` attaches only a QoS it has just created, and the
+        earlier attempt may have stopped between the two.
+        """
+        super()._on_backend_resource_adopted(resource_backend_id, waldur_resource)
+        if self._qos_config.get("enabled") and not self._qos_skip_swap():
+            self._attach_account_qos(resource_backend_id)
 
     def _heal_legacy_project_group(self, waldur_resource: WaldurResource) -> None:
         """Rename a project group still named after the slug to the backend ID.
