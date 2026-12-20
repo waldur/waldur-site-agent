@@ -259,6 +259,17 @@ there too. So with either setting, configure typed GPU components or a generic
 switching a billed offering, compare a month of
 `sacct --format=JobID,ReqTRES,AllocTRES` output.
 
+### Account ownership marker
+
+The description of each allocation account is the Waldur resource's name followed by
+`waldur-resource-<resource uuid>`. If an order is interrupted before Waldur has stored
+the account name, the agent finds the marker when it processes the order again, and
+finishes setting up that account instead of creating another one.
+
+Do not remove the marker while an order is being processed. Accounts created by earlier
+agent versions have none and work as before, but are never adopted. In CLI mode a `|` in
+a name is written as `/`, since `sacctmgr` separates fields with it.
+
 ### Account settings: users vs. accounts
 
 Two settings control how the agent places objects in the SLURM account tree.
@@ -851,7 +862,7 @@ is set, `sacctmgr` commands get a `cluster=` filter and `sacct` / `scancel` get
 
 ```bash
 # Accounts
-sacctmgr add account hpc_alloc1 description="..." organization="..." parent="hpc_proj1"
+sacctmgr add account hpc_alloc1 description="... waldur-resource-<uuid>" organization="..." parent="hpc_proj1"
 sacctmgr modify account where name=hpc_alloc1 set parent=hpc_proj2
 sacctmgr remove account where name=hpc_alloc1
 

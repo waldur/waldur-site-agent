@@ -1,3 +1,4 @@
+import json
 import unittest
 import uuid
 from datetime import datetime, timezone
@@ -24,6 +25,12 @@ from tests.fixtures import OFFERING, user_me_api_response
 from waldur_site_agent.backend.structures import ClientResource
 from waldur_site_agent.common import MARKETPLACE_SITE_AGENT_OFFERING_TYPE
 from waldur_site_agent.common.processors import OfferingOrderProcessor
+
+
+def account_description(waldur_resource: dict) -> str:
+    """Description of the resource's SLURM account: its name and ownership marker."""
+    resource_uuid = uuid.UUID(str(waldur_resource["uuid"])).hex
+    return f"{waldur_resource['name']} waldur-resource-{resource_uuid}"
 
 
 def setup_common_respx_mocks(
@@ -262,7 +269,7 @@ class CreationOrderTest(unittest.TestCase):
 
         slurm_client.create_resource.assert_called_with(
             name=allocation_account,
-            description=self.waldur_resource["name"],
+            description=account_description(self.waldur_resource),
             organization=project_account,
             parent_name=project_account,
         )
@@ -310,7 +317,7 @@ class CreationOrderTest(unittest.TestCase):
 
         slurm_client.create_resource.assert_called_with(
             name=allocation_account,
-            description="sample-resource-1",
+            description=account_description(self.waldur_resource),
             organization=project_account,
             parent_name=project_account,
         )
@@ -694,7 +701,7 @@ class RestoreOrderTest(unittest.TestCase):
         # Allocation should be created with the ORIGINAL backend_id, not a new one
         slurm_client.create_resource.assert_any_call(
             name=self.backend_id,
-            description=self.waldur_resource["name"],
+            description=account_description(self.waldur_resource),
             organization=project_account,
             parent_name=project_account,
         )
@@ -1078,9 +1085,77 @@ class DuplicateResourceCreationTest(unittest.TestCase):
         # The successful creation call should use the retry account name
         slurm_client.create_resource.assert_any_call(
             name=retry_allocation_account,
-            description=waldur_resource["name"],
+            description=account_description(waldur_resource),
             organization="hpc_project-1",
             parent_name="hpc_project-1",
+        )
+
+    def _retry_after_lost_backend_id(
+        self, slurm_client_class: mock.Mock, policy: str, account: str
+    ) -> None:
+        """Process an order whose first set_backend_id call gets a 500 from Waldur."""
+        waldur_resource = self._make_waldur_resource({"account_name_generation_policy": policy})
+        waldur_order = {**self._make_waldur_order(), "state": "executing"}
+        setup_common_respx_mocks(
+            self.BASE_URL,
+            self.waldur_user,
+            self.waldur_offering,
+            waldur_resource,
+            [self.team_member],
+            self.waldur_offering_user,
+        )
+        set_as_error = setup_order_respx_mocks(self.BASE_URL, self.order_uuid, waldur_order)
+        # Same routes as the common mocks, so these replace them.
+        resource_url = (
+            f"{self.BASE_URL}/api/marketplace-provider-resources/{waldur_resource['uuid']}/"
+        )
+        respx.get(resource_url).mock(
+            side_effect=lambda _request: httpx.Response(200, json=waldur_resource)
+        )
+        recorded: list[str] = []
+
+        def set_backend_id(request: httpx.Request) -> httpx.Response:
+            recorded.append(json.loads(request.content)["backend_id"])
+            if len(recorded) == 1:
+                return httpx.Response(500)
+            waldur_resource["backend_id"] = recorded[-1]
+            return httpx.Response(200, json={"status": "OK"})
+
+        respx.post(f"{resource_url}set_backend_id/").mock(side_effect=set_backend_id)
+
+        slurm_client = setup_slurm_client_mocks(slurm_client_class)
+        accounts: dict[str, ClientResource] = {}
+        slurm_client.get_resource.side_effect = accounts.get
+        slurm_client.create_resource.side_effect = (
+            lambda name, description, organization, parent_name=None: accounts.update(
+                {name: ClientResource(name, description, organization)}
+            )
+        )
+
+        with mock.patch("waldur_site_agent.common.processors.sleep"):
+            OfferingOrderProcessor(OFFERING, self.mock_client).process_offering()
+
+        marker = account_description(waldur_resource)
+        assert [a.name for a in accounts.values() if a.description == marker] == [account]
+        assert recorded == [account, account]
+        done = [call for call in respx.calls if "set_state_done" in str(call.request.url)]
+        assert len(done) == 1
+        assert set_as_error.call_count == 0
+        slurm_client.create_association.assert_called_once_with(
+            self.waldur_offering_user["username"], account, "root"
+        )
+
+    def test_retried_order_keeps_its_account_with_project_slug_policy(
+        self, slurm_client_class: mock.Mock
+    ) -> None:
+        # hpc_project-1 is the project's own account: both prefixes are hpc_.
+        self._retry_after_lost_backend_id(slurm_client_class, "project_slug", "hpc_project-1-0")
+
+    def test_retried_order_keeps_its_account_with_resource_name_policy(
+        self, slurm_client_class: mock.Mock
+    ) -> None:
+        self._retry_after_lost_backend_id(
+            slurm_client_class, "resource_name", "hpc_sample-resource-1"
         )
 
     def test_duplicate_resource_all_retries_exhausted_with_project_slug_policy(
@@ -1185,7 +1260,7 @@ class DuplicateResourceCreationTest(unittest.TestCase):
         # Retry allocation should be created
         slurm_client.create_resource.assert_any_call(
             name=retry_allocation_account,
-            description=waldur_resource["name"],
+            description=account_description(waldur_resource),
             organization="hpc_project-1",
             parent_name="hpc_project-1",
         )

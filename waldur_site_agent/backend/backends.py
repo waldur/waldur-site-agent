@@ -1260,6 +1260,9 @@ class BaseBackend(ABC):
             Created backend resource information
 
         Raises:
+            DuplicateResourceError: If the ID is taken by something that was not
+                created for this resource
+            BackendNotReadyError: If it cannot be told whether it was
             BackendError: If resource creation fails
         """
         logger.info("Creating resource in the backend with ID: %s", resource_backend_id)
@@ -1269,14 +1272,31 @@ class BaseBackend(ABC):
 
         # Create resource with specific ID
         project_backend_id = self._get_project_backend_id(waldur_resource.project_slug)
-        if not self._create_backend_resource(
-            resource_backend_id, waldur_resource.name, project_backend_id, project_backend_id
+        created = self._create_backend_resource(
+            resource_backend_id,
+            self._get_backend_resource_description(waldur_resource),
+            project_backend_id,
+            project_backend_id,
+        )
+        # Only an order Waldur has no backend ID for can have been interrupted before
+        # recording it. With one recorded, the resource is live: leave it alone.
+        recorded = isinstance(waldur_resource.backend_id, str) and waldur_resource.backend_id
+        if not created and (
+            recorded or not self._is_created_for(resource_backend_id, waldur_resource)
         ):
             raise DuplicateResourceError(resource_backend_id)
 
         # Prerequisites named after the backend ID run only now that the ID is
         # known to be accepted, so a rejected attempt leaves nothing behind.
-        self._on_backend_resource_created(resource_backend_id, waldur_resource)
+        if created:
+            self._on_backend_resource_created(resource_backend_id, waldur_resource)
+        else:
+            logger.info(
+                "Adopting %s, created for resource %s by an earlier attempt",
+                resource_backend_id,
+                waldur_resource.uuid,
+            )
+            self._on_backend_resource_adopted(resource_backend_id, waldur_resource)
 
         # Setup limits
         waldur_limits = self._setup_resource_limits(resource_backend_id, waldur_resource)
@@ -1288,6 +1308,29 @@ class BaseBackend(ABC):
         # Actions after resource creation
         self.post_create_resource(backend_resource_info, waldur_resource, user_context)
         return backend_resource_info
+
+    def _get_backend_resource_description(self, waldur_resource: WaldurResource) -> str:
+        """Description the backend resource is created with: the resource's name.
+
+        Override together with ``_is_created_for`` to record in it which Waldur
+        resource the backend resource belongs to.
+        """
+        return waldur_resource.name
+
+    def _is_created_for(self, resource_backend_id: str, waldur_resource: WaldurResource) -> bool:
+        """Whether an existing backend resource was created for this Waldur resource.
+
+        An order interrupted before Waldur recorded the backend ID is processed
+        again with no backend ID, and finds what its first attempt created. Return
+        True for that one, and ``create_resource_with_id`` finishes setting it up
+        instead of taking the ID for somebody else's. Raise ``BackendNotReadyError``
+        when it cannot be told, which leaves the order to a later cycle: "no" would
+        have a second resource created, and ``BackendError`` would err the order.
+
+        Default: False, for backends that do not record the owner.
+        """
+        del resource_backend_id, waldur_resource
+        return False
 
     def _setup_resource_limits(
         self, resource_backend_id: str, waldur_resource: WaldurResource
@@ -1334,6 +1377,16 @@ class BaseBackend(ABC):
             waldur_resource: Resource data from Waldur marketplace.
         """
         del resource_backend_id, waldur_resource
+
+    def _on_backend_resource_adopted(
+        self, resource_backend_id: str, waldur_resource: WaldurResource
+    ) -> None:
+        """Perform actions once a backend resource of an earlier attempt is adopted.
+
+        The earlier attempt may have stopped anywhere after creating it, so by
+        default everything done for a new resource is done again.
+        """
+        self._on_backend_resource_created(resource_backend_id, waldur_resource)
 
     def post_create_resource(
         self,

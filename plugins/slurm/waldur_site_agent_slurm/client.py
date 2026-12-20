@@ -134,8 +134,11 @@ class SlurmClient(SlurmClientInterface):
         single space. Newlines stored in an account's description otherwise
         make ``sacctmgr --parsable2`` emit a multi-line record, which breaks
         line-based parsing on read-back (see issue #17).
+
+        Replaces ``|`` with ``/``: it separates the fields of that record, so
+        what follows it would be read back as the next field.
         """
-        return " ".join(value.replace('"', "").split())
+        return " ".join(value.replace('"', "").replace("|", "/").split())
 
     def create_resource(
         self,
@@ -747,6 +750,10 @@ class SlurmClient(SlurmClientInterface):
     ) -> None:
         """Create a QoS with the specified parameters.
 
+        One command, so that an agent stopped midway cannot leave a QoS that
+        exists without its limits. ``sacctmgr`` reads the options of ``add qos``
+        and ``modify qos`` with the same parser.
+
         Args:
             name: QoS name (typically matches the SLURM account name).
             flags: Comma-separated flags (e.g., "DenyOnLimit,NoDecay").
@@ -756,24 +763,20 @@ class SlurmClient(SlurmClientInterface):
             max_wall: Maximum wall time (minutes or D-HH:MM:SS).
             min_tres_per_job: Minimum TRES per job (e.g., "gres/gpu=1").
         """
-        parts = ["add", "qos", name]
+        options = []
         if flags:
-            parts.extend(["set", f"flags={flags}"])
-        self._execute_command(parts)
-
-        # Apply settings in separate modify commands (matches EFP workflow)
+            options.append(f"flags={flags}")
         if grp_tres:
-            self._execute_command(["modify", "qos", name, "set", f"GrpTRES={grp_tres}"])
+            options.append(f"GrpTRES={grp_tres}")
         if max_jobs is not None:
-            self._execute_command(["modify", "qos", name, "set", f"MaxJobs={max_jobs}"])
+            options.append(f"MaxJobs={max_jobs}")
         if max_submit is not None:
-            self._execute_command(["modify", "qos", name, "set", f"MaxSubmit={max_submit}"])
+            options.append(f"MaxSubmit={max_submit}")
         if max_wall is not None:
-            self._execute_command(["modify", "qos", name, "set", f"MaxWall={max_wall}"])
+            options.append(f"MaxWall={max_wall}")
         if min_tres_per_job:
-            self._execute_command(
-                ["modify", "qos", name, "set", f"MinTRESPerJob={min_tres_per_job}"]
-            )
+            options.append(f"MinTRESPerJob={min_tres_per_job}")
+        self._execute_command(["add", "qos", name, *(["set", *options] if options else [])])
 
     def delete_qos(self, name: str) -> None:
         """Delete a QoS from the SLURM cluster."""
