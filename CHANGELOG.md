@@ -1,24 +1,26 @@
 # Changelog
 
-## 1.0.9-rc.1 - 2026-12-18
+## 1.0.9-rc.2 - 2026-12-20
 
-- **Core**: The agent reports its loaded configuration version to Waldur and warns when a restart is needed. ([waldur/waldur-mastermind#1641])
-- **Core**: Resources on a release the backend does not support are now created anyway, with a warning. ([waldur/waldur-mastermind#1702])
-- **Core**: Limits now fit the precision each component declares, and the agent logs any value it floors. This applies to SLURM, LiteLLM and Federation. ([#20])
-- **Core**: Reported usage is rounded up when a component's `usage_rounding` setting asks for it. ([#150])
-- **Core**: The accrual checkpoint keeps twelve decimals, so small usage increments now add up. ([#151])
-- **Core**: `waldur_site_load_components` sends `unit_factor` to Waldur and logs component writes that Waldur refuses. ([#144])
-- **Core**: Whitespace around backend settings values is trimmed.
-- **Core**: The plugin catalogue publishes the core component fields and the ceph-s3 component schema. ([#153])
-- **Ceph S3**: Usage is metered with `unit_factor_reporting`, so storage can be billed in TB-days. ([#149])
-- **SLURM**: `sync_resource_project` restores a missing account association. ([#142])
-- **LiteLLM**: The plugin no longer touches API keys it did not create for the resource. ([#96])
-- **LiteLLM**: Key handling and error reporting are more robust. ([#100])
-- **Docs**: The Docker and Helm guides explain how to run the agent image as any UID when the container starts.
-- **Docs**: The Ceph S3 guide now runs its agent pair with Docker Compose.
-- **Docs**: The broker failures guide covers quorum subscription queues. ([waldur/waldur-mastermind#1611])
+- **SLURM**: Collect the cluster's software catalogue and publish it to Waldur. (#69)
+- **SLURM**: Give each concurrent order for the same project its own SLURM account. (#139)
+- **SLURM**: Restore a missing SLURM account association in `sync_resource_project`. (#142)
+- **Ceph S3**: Meter usage with `unit_factor_reporting`, so storage can be billed in TB-days. (#149)
+- **Core**: Round reported usage up when a component's `usage_rounding` asks for it. Keep twelve decimals in the accrual checkpoint so small increments add up. (#150, #151)
+- **Core**: Fit limits to the precision each component declares, and log any value that gets floored. (#20)
+- **Core**: Send `unit_factor` to Waldur from `waldur_site_load_components`, and log component writes that Waldur refuses. (#144)
+- **Core**: Publish the core component fields and the ceph-s3 component schema in the plugin catalogue. (#153)
+- **Core**: Create resources on a release the backend does not support, and log a warning. (waldur/waldur-mastermind#1702)
+- **Core**: Report the loaded configuration version to Waldur, and warn when a restart is needed. (waldur/waldur-mastermind#1641)
+- **Core**: Report each dependency only once. (waldur/waldur-mastermind#1744)
+- **Core**: Trim surrounding whitespace from backend settings.
+- **Core**: Add Semgrep guardrails that require a timeout on every subprocess, TLS verification on by default and safely quoted `sacctmgr` values. (#154)
+- **LiteLLM**: Keep the plugin away from keys it did not create for the resource. (#96)
+- **LiteLLM**: Harden the key-handling code paths and improve error reporting. (#100)
+- **Docs**: Add a reliability summary covering what recovers by itself, what needs a person and what to watch. Describe quorum subscription queues in the broker failures guide. (waldur/waldur-mastermind#1611)
+- **Docs**: Explain how to run the agent image as any UID at container start, and run the Ceph S3 guide's agent pair with Docker Compose.
 
-> 16 commits, 82 files changed (+6125/-532 lines)
+> 22 commits, 131 files changed (+10317/-668 lines)
 
 ---
 
