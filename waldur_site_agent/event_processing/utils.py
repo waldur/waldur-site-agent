@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime
+import json
+import re
 import signal
 import sys
 import types
@@ -23,7 +25,11 @@ from waldur_site_agent.backend.backends import (
     DEPARTED_OFFERING_USER_STATES,
     AbstractUsernameManagementBackend,
 )
-from waldur_site_agent.common import agent_identity_management, resource_api_keys
+from waldur_site_agent.common import (
+    WALDUR_SITE_AGENT_RECONCILIATION_PERIOD_MINUTES,
+    agent_identity_management,
+    resource_api_keys,
+)
 from waldur_site_agent.common import processors as common_processors
 from waldur_site_agent.common import structures as common_structures
 from waldur_site_agent.common import utils as common_utils
@@ -39,6 +45,167 @@ from waldur_site_agent.event_processing.structures import (
     StompConsumer,
     StompConsumersMap,
 )
+
+# Order reconciliation picks up orders still pending or executing this long after
+# their last change: the only way orders reach an agent whose queue is not set up.
+ORDER_RECONCILIATION_STUCK_MINUTES = 30
+
+# The watchdog retries a consumer setup Waldur refuses this often, without
+# restarting the agent over it.
+SETUP_RETRY_MAX_MINUTES = 15
+
+# Looking up the agent's own user only names it in a log line: not worth the
+# client's default timeout, which is minutes long.
+_AGENT_USER_LOOKUP_TIMEOUT_SECONDS = 10.0
+
+_RETRIABLE_CLIENT_ERRORS = (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+
+# Mastermind's 409 detail: "Queue is already registered by user <owner>; ask them ..."
+_QUEUE_OWNER_PATTERN = re.compile(r"registered by user (?P<owner>.+?);")
+
+# Offering UUID -> status of the refusal last reported for it. Startup and the
+# watchdog's first retry hit the same refusal within a minute: one line, not two.
+_reported_queue_refusals: dict[str, int] = {}
+
+
+def is_persistent_refusal(error: Exception) -> bool:
+    """A 4xx a restart cannot fix (the server refuses the request as made)."""
+    return (
+        isinstance(error, UnexpectedStatus)
+        and HTTPStatus.BAD_REQUEST <= error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR
+        and error.status_code not in _RETRIABLE_CLIENT_ERRORS
+    )
+
+
+class QueueRegistrationRefusedError(UnexpectedStatus):
+    """Waldur refused the offering's event queue; ``str()`` explains it for the log.
+
+    The explanation is built on first use, because it looks up the user the agent
+    signs in as: a refusal that is not logged again costs no extra request.
+    """
+
+    def __init__(
+        self,
+        error: UnexpectedStatus,
+        offering: common_structures.Offering,
+        agent_identity: agent_identity_management.AgentIdentity,
+        waldur_rest_client: AuthenticatedClient,
+    ) -> None:
+        """Keep the response of ``error`` and what the explanation needs."""
+        super().__init__(error.status_code, error.content, error.url)
+        self.offering = offering
+        self.agent_identity = agent_identity
+        self._waldur_rest_client = waldur_rest_client
+        self._explanation: str | None = None
+
+    @property
+    def explanation(self) -> str:
+        """The log line: what the refusal costs and how to fix it."""
+        if self._explanation is None:
+            self._explanation = describe_queue_refusal(
+                self.offering,
+                self.agent_identity,
+                self,
+                _agent_user(self._waldur_rest_client),
+            )
+        return self._explanation
+
+    def __str__(self) -> str:
+        """Return the explanation instead of the raw response."""
+        return self.explanation
+
+
+def report_queue_refusal(error: QueueRegistrationRefusedError) -> bool:
+    """Log the refusal unless the same one was already reported; True if logged."""
+    key = str(error.offering.uuid)
+    if _reported_queue_refusals.get(key) == error.status_code:
+        return False
+    _reported_queue_refusals[key] = error.status_code
+    logger.error("%s", error.explanation)
+    return True
+
+
+def _response_detail(error: UnexpectedStatus) -> str:
+    """The server's ``detail``, or the start of the body when it has none."""
+    text = error.content.decode(errors="ignore").strip()
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return text[:300]
+    if isinstance(body, dict) and isinstance(body.get("detail"), str):
+        return body["detail"]
+    return text[:300]
+
+
+def _agent_user(waldur_rest_client: AuthenticatedClient) -> str | None:
+    """Who the agent signs in as, for the log; None when Waldur cannot say quickly."""
+    try:
+        response = waldur_rest_client.get_httpx_client().get(
+            "/api/users/me/", timeout=_AGENT_USER_LOOKUP_TIMEOUT_SECONDS
+        )
+        response.raise_for_status()
+        user = response.json()
+    except Exception as e:
+        logger.debug("Could not look up the user the agent signs in as: %s", e)
+        return None
+    username = user.get("username") if isinstance(user, dict) else None
+    if not isinstance(username, str) or not username:
+        return None
+    full_name = user.get("full_name")
+    if isinstance(full_name, str) and full_name:
+        return f"{username} ({full_name})"
+    return username
+
+
+def describe_queue_refusal(
+    offering: common_structures.Offering,
+    agent_identity: agent_identity_management.AgentIdentity,
+    error: UnexpectedStatus,
+    agent_user: str | None,
+) -> str:
+    """One log line: what a refused queue registration costs and how to fix it."""
+    without_events = (
+        f"Event processing is off for offering {offering.name} ({offering.uuid})"
+    )
+    # Reconciliation covers orders only, and only for an offering that processes them.
+    fallback = (
+        "; its orders are picked up only by order reconciliation, every "
+        f"{WALDUR_SITE_AGENT_RECONCILIATION_PERIOD_MINUTES} min, once "
+        f"{ORDER_RECONCILIATION_STUCK_MINUTES} min old"
+        if offering.order_processing_backend
+        else ""
+    )
+    retrying = (
+        f" The agent retries every {SETUP_RETRY_MAX_MINUTES} min and does not restart "
+        "over it."
+    )
+    detail = _response_detail(error)
+    owner = (
+        _QUEUE_OWNER_PATTERN.search(detail)
+        if error.status_code == HTTPStatus.CONFLICT
+        else None
+    )
+    if owner:
+        signed_in_as = agent_user or "a different user"
+        return (
+            f"{without_events}: its event queue belongs to Waldur user "
+            f"{owner.group('owner')}, and this agent signs in as {signed_in_as}. "
+            "Waldur delivers the offering's events to that user's queue, so this "
+            f"agent receives none{fallback}. To fix: run the agent with that user's "
+            "token, or have a staff user delete agent identity "
+            f"{agent_identity.uuid.hex} in Waldur (its queue goes with it) and restart "
+            f"the agent.{retrying}"
+        )
+    hint = ""
+    if error.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        hint = (
+            " Check that waldur_api_token belongs to a user who manages this "
+            "offering's agent."
+        )
+    return (
+        f"{without_events}: Waldur refused to register its event queue "
+        f"(HTTP {error.status_code}: {detail}){fallback}.{hint}{retrying}"
+    )
 
 
 def _username_backend_has_hooks(offering: common_structures.Offering) -> bool:
@@ -230,12 +397,22 @@ def _open_unified_consumer(
 ) -> StompConsumer:
     """Register the unified queue and open its STOMP connection.
 
-    Raises on a queue-registration error. A broker that cannot be reached within
-    ``connect_max_retries`` does not fail the call: the consumer is returned
-    disconnected, so its listener and the event-mode watchdog only need to
-    reconnect it rather than register again.
+    Raises on a queue-registration error: QueueRegistrationRefusedError, which
+    explains itself, when Waldur refuses the queue for good. A broker that cannot
+    be reached within ``connect_max_retries`` does not fail the call: the consumer
+    is returned disconnected, so its listener and the event-mode watchdog only
+    need to reconnect it rather than register again.
     """
-    unified_queue = _register_queue(agent_identity_manager, agent_identity, object_types)
+    try:
+        unified_queue = _register_queue(agent_identity_manager, agent_identity, object_types)
+    except UnexpectedStatus as error:
+        if not is_persistent_refusal(error):
+            raise
+        raise QueueRegistrationRefusedError(
+            error, offering, agent_identity, agent_identity_manager.waldur_rest_client
+        ) from error
+    # A refusal that clears and comes back is reported again.
+    _reported_queue_refusals.pop(str(offering.uuid), None)
 
     def register_queue_again() -> common_structures.UnifiedQueue:
         # Returned so the listener can pick up a new RabbitMQ user Waldur may issue.
@@ -316,6 +493,10 @@ def _setup_unified_stomp_connection(
             on_message_callback=on_message_callback,
             connect_max_retries=connect_max_retries,
         )
+    except QueueRegistrationRefusedError as e:
+        # Explained in full, and nothing failed inside the agent: no traceback.
+        report_queue_refusal(e)
+        return None
     except Exception as e:
         logger.exception(
             "Unable to register unified event queue for offering %s: %s",
@@ -765,7 +946,7 @@ def _run_username_backend_reconciliation(
 def run_periodic_order_reconciliation(
     waldur_offerings: list[common_structures.Offering],
     user_agent: str = "",
-    stuck_threshold_minutes: int = 30,
+    stuck_threshold_minutes: int = ORDER_RECONCILIATION_STUCK_MINUTES,
 ) -> None:
     """Re-process orders stuck in EXECUTING or PENDING_PROVIDER.
 

@@ -31,10 +31,6 @@ them and would crash-loop every other offering of the agent:
 
 from __future__ import annotations
 
-from http import HTTPStatus
-
-from waldur_api_client.errors import UnexpectedStatus
-
 from waldur_site_agent.backend import logger
 from waldur_site_agent.common import WALDUR_SITE_AGENT_STOMP_HANDLER_STUCK_AFTER_MINUTES
 from waldur_site_agent.common import structures as common_structures
@@ -57,19 +53,7 @@ STABLE_TICKS = 2
 # Setup (identity + queue registration) is retried with backoff so a persistent
 # refusal does not log an exception every minute.
 SETUP_RETRY_INITIAL = 60.0
-SETUP_RETRY_MAX = 15 * 60.0
-
-_RETRIABLE_CLIENT_ERRORS = (408, 429)
-
-
-def _is_persistent_refusal(error: Exception) -> bool:
-    """A 4xx a restart cannot fix (the server refuses the request as made)."""
-    return (
-        isinstance(error, UnexpectedStatus)
-        and HTTPStatus.BAD_REQUEST <= error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR
-        and error.status_code not in _RETRIABLE_CLIENT_ERRORS
-    )
-
+SETUP_RETRY_MAX = utils.SETUP_RETRY_MAX_MINUTES * 60.0
 
 class StompWatchdog:
     """Reconnects dropped consumers and retries each missing consumer of an offering."""
@@ -190,8 +174,11 @@ class StompWatchdog:
                     offering, self.user_agent, self.global_proxy
                 )
         except Exception as error:
-            if _is_persistent_refusal(error):
-                if key not in self._reported:
+            if utils.is_persistent_refusal(error):
+                if isinstance(error, utils.QueueRegistrationRefusedError):
+                    # Once per refusal, shared with startup, which often reports it first.
+                    utils.report_queue_refusal(error)
+                elif key not in self._reported:
                     logger.error(
                         "STOMP setup for offering %s was refused (%s); not restarting the "
                         "agent over it, retrying every %.0f min",
