@@ -184,6 +184,10 @@ must be updated to reflect the new customer account. The agent handles this via
 
 ## Validating after upgrade
 
+[What a Waldur resource looks like in SLURM](account-layout.md) describes the objects to
+expect, with commands to check them; its [Earlier versions](account-layout.md#earlier-versions)
+section lists what each release changed in them.
+
 ### Run diagnostics
 
 `waldur_site_diagnostics` calls `SlurmBackend.diagnostics()`, which prints the configured
