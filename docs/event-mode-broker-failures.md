@@ -175,6 +175,15 @@ Failures a restart cannot fix do not fail liveness, so they cannot crash-loop th
 offerings: consumers of another Waldur's broker (federation targets) and queue registrations that
 Waldur refuses with a 4xx. They are logged at ERROR and retried.
 
+A refused queue registration is logged as one line that starts `Event processing is off for
+offering …`: the offering then gets no events, and its orders are picked up only by order
+reconciliation (every `WALDUR_SITE_AGENT_RECONCILIATION_PERIOD_MINUTES`, default 60, once they are
+30 minutes old). The most common cause is a 409: the queue was registered by another Waldur user,
+for example with a staff user's token before the agent was given its own. Waldur allows one owner
+per queue, so the line names the owner and the user the agent signs in as. Either run the agent
+with the owner's token, or have a staff user delete the agent identity the line names (Waldur
+deletes its queue with it) and restart the agent, which registers a new identity and queue.
+
 On SIGTERM the agent stops within a couple of seconds (1.4 s measured), even while it waits in a reconnect
 backoff.
 
@@ -201,9 +210,10 @@ queue and `STOMP_UNHEALTHY_AFTER_MINUTES` set to 3:
 
 ## Log messages
 
-<!-- pyml disable-num-lines 16 line-length -->
+<!-- pyml disable-num-lines 17 line-length -->
 | Message | Meaning |
 |---|---|
+| `Event processing is off for offering …` | Waldur refused to register the offering's queue; the line says why and how to fix it, and the watchdog retries every 15 minutes |
 | `Broker cancelled the subscription to queue …; subscribing again` | The queue was deleted or replaced, or its node stopped; the agent subscribes again on the same connection |
 | `Subscribed to queue … again` | RabbitMQ confirmed that subscription |
 | `Received an error not_found … no queue …` | The queue does not exist; RabbitMQ closes the connection |

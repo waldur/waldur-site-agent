@@ -238,12 +238,49 @@ class TestOnlyRestartFixableFailuresWithholdLiveness(unittest.TestCase):
         offering = _offering()
         stack = _Stack(broker_up=True)
         stack.manager.register_queue.side_effect = self._failing_registration(409)
-        with stack.active(), mock.patch.object(watchdog_module, "logger") as log:
+        event_utils._reported_queue_refusals.clear()
+        self.addCleanup(event_utils._reported_queue_refusals.clear)
+        # A refused queue is explained by event_processing.utils, not the watchdog.
+        with stack.active(), mock.patch.object(event_utils, "logger") as log, mock.patch.object(
+            event_utils, "_agent_user", return_value=None
+        ):
             watchdog = _watchdog({}, [offering])
             results = [watchdog.check(1000.0 + TICK * i) for i in range(30)]
 
         self.assertTrue(all(results))
-        self.assertTrue(log.error.called)
+        log.error.assert_called_once()
+
+    def test_queue_owned_by_another_user_is_explained_once(self):
+        offering = _offering()
+        stack = _Stack(broker_up=True)
+        stack.manager.register_queue.side_effect = UnexpectedStatus(
+            409,
+            b'{"detail": "Queue is already registered by user staff (Staff User); '
+            b'ask them to deregister before taking over."}',
+            httpx.URL("https://waldur/api/"),
+        )
+        event_utils._reported_queue_refusals.clear()
+        self.addCleanup(event_utils._reported_queue_refusals.clear)
+        with stack.active(), mock.patch.object(
+            watchdog_module, "logger"
+        ) as watchdog_log, mock.patch.object(event_utils, "logger") as log, mock.patch.object(
+            event_utils, "_agent_user", return_value="site-agent"
+        ) as lookup:
+            consumers_map = event_utils.start_stomp_consumers([offering], "test-agent")
+            watchdog = _watchdog(consumers_map, [offering])
+            results = [watchdog.check(1000.0 + TICK * i) for i in range(60)]
+
+        self.assertTrue(all(results))
+        # Startup and every watchdog retry are refused: one line, one user lookup.
+        self.assertGreater(stack.manager.register_queue.call_count, 2)
+        log.error.assert_called_once()
+        lookup.assert_called_once()
+        watchdog_log.error.assert_not_called()
+        fmt, message = log.error.call_args.args
+        self.assertEqual(fmt, "%s")
+        identity = stack.manager.register_identity.return_value
+        self.assertIn("this agent signs in as site-agent", message)
+        self.assertIn(f"delete agent identity {identity.uuid.hex}", message)
 
     def test_transient_registration_failure_withholds_liveness(self):
         offering = _offering()

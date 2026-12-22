@@ -236,6 +236,8 @@ class TestSetupUnifiedConnection(unittest.TestCase):
             ObservableObjectTypeEnum.ORDER,
             ObservableObjectTypeEnum.USER_ROLE,
         ]
+        utils._reported_queue_refusals.clear()
+        self.addCleanup(utils._reported_queue_refusals.clear)
 
     @mock.patch("waldur_site_agent.event_processing.utils.EventSubscriptionManager")
     def test_successful_unified_setup(self, mock_esm_class):
@@ -264,18 +266,123 @@ class TestSetupUnifiedConnection(unittest.TestCase):
         )
 
     def test_register_queue_fails(self):
-        """Returns None when register_queue raises."""
+        """Returns None when register_queue raises; a 5xx keeps its traceback."""
         self.mock_identity_manager.register_queue.side_effect = UnexpectedStatus(
             500, b"API Error", "https://test.com/api/"
         )
-        result = utils._setup_unified_stomp_connection(
-            self.offering,
-            self.mock_identity,
-            self.mock_identity_manager,
-            "test-agent",
-            self.object_types,
-        )
+        with mock.patch.object(utils, "logger") as log:
+            result = utils._setup_unified_stomp_connection(
+                self.offering,
+                self.mock_identity,
+                self.mock_identity_manager,
+                "test-agent",
+                self.object_types,
+            )
         self.assertIsNone(result)
+        log.exception.assert_called_once()
+        log.error.assert_not_called()
+
+    def _refuse(self, status_code, detail, agent_user=None):
+        """Register a queue Waldur refuses; return what was logged as an error."""
+        self.mock_identity_manager.register_queue.side_effect = UnexpectedStatus(
+            status_code,
+            json.dumps({"detail": detail}).encode(),
+            httpx.URL("https://waldur.example.com/api/"),
+        )
+        with mock.patch.object(utils, "logger") as log, mock.patch.object(
+            utils, "_agent_user", return_value=agent_user
+        ):
+            result = utils._setup_unified_stomp_connection(
+                self.offering,
+                self.mock_identity,
+                self.mock_identity_manager,
+                "test-agent",
+                self.object_types,
+            )
+        self.assertIsNone(result)
+        # Explained in one line; nothing failed inside the agent, so no traceback.
+        log.exception.assert_not_called()
+        log.error.assert_called_once()
+        fmt, message = log.error.call_args.args
+        self.assertEqual(fmt, "%s")
+        self.assertIsInstance(message, str)
+        self.assertNotIn("\n", message)
+        return message
+
+    _CONFLICT = (
+        "Queue is already registered by user staff (Staff User); ask them to "
+        "deregister before taking over."
+    )
+
+    def test_queue_owned_by_another_user_is_explained(self):
+        message = self._refuse(409, self._CONFLICT, agent_user="site-agent (Site Agent)")
+        self.assertTrue(message.startswith("Event processing is off for offering test-offering"))
+        self.assertIn("belongs to Waldur user staff (Staff User)", message)
+        self.assertIn("this agent signs in as site-agent (Site Agent)", message)
+        self.assertIn(
+            "its orders are picked up only by order reconciliation, every "
+            f"{utils.WALDUR_SITE_AGENT_RECONCILIATION_PERIOD_MINUTES} min, once "
+            f"{utils.ORDER_RECONCILIATION_STUCK_MINUTES} min old",
+            message,
+        )
+        self.assertIn("run the agent with that user's token", message)
+        self.assertIn(f"delete agent identity {self.mock_identity.uuid.hex}", message)
+        self.assertIn(f"retries every {utils.SETUP_RETRY_MAX_MINUTES} min", message)
+
+    def test_queue_owner_explained_without_the_agent_user(self):
+        message = self._refuse(409, self._CONFLICT)
+        self.assertIn("this agent signs in as a different user", message)
+        self.assertIn(f"delete agent identity {self.mock_identity.uuid.hex}", message)
+
+    def test_reconciliation_left_out_without_order_processing(self):
+        self.offering.order_processing_backend = ""
+        message = self._refuse(409, self._CONFLICT, agent_user="site-agent")
+        self.assertIn("so this agent receives none. To fix:", message)
+        self.assertNotIn("reconciliation", message)
+
+    def test_other_refusal_is_one_line(self):
+        message = self._refuse(
+            403, "You do not have permission to perform this action.", "u"
+        )
+        self.assertIn(
+            "Waldur refused to register its event queue (HTTP 403: You do not have "
+            "permission to perform this action.)",
+            message,
+        )
+        self.assertIn("order reconciliation", message)
+        self.assertIn("manages this offering's agent", message)
+        self.assertNotIn("delete agent identity", message)
+
+    def test_same_refusal_is_reported_once(self):
+        self._refuse(409, self._CONFLICT, agent_user="site-agent")
+        with mock.patch.object(utils, "logger") as log, mock.patch.object(
+            utils, "_agent_user"
+        ) as lookup:
+            utils._setup_unified_stomp_connection(
+                self.offering,
+                self.mock_identity,
+                self.mock_identity_manager,
+                "test-agent",
+                self.object_types,
+            )
+        log.error.assert_not_called()
+        # The explanation is not built, so the agent's user is not looked up again.
+        lookup.assert_not_called()
+
+    def test_retriable_client_error_keeps_traceback(self):
+        self.mock_identity_manager.register_queue.side_effect = UnexpectedStatus(
+            429, b"slow down", httpx.URL("https://waldur.example.com/api/")
+        )
+        with mock.patch.object(utils, "logger") as log:
+            result = utils._setup_unified_stomp_connection(
+                self.offering,
+                self.mock_identity,
+                self.mock_identity_manager,
+                "test-agent",
+                self.object_types,
+            )
+        self.assertIsNone(result)
+        log.exception.assert_called_once()
 
     @mock.patch("waldur_site_agent.event_processing.utils.EventSubscriptionManager")
     def test_connection_start_fails(self, mock_esm_class):
@@ -311,6 +418,43 @@ class TestSetupUnifiedConnection(unittest.TestCase):
             self.object_types,
         )
         self.assertIsNone(result)
+
+
+class TestAgentUserLookup(unittest.TestCase):
+    """_agent_user names the user the agent signs in as, or gives up quickly."""
+
+    def _client(self, **get):
+        client = mock.Mock()
+        client.get_httpx_client.return_value.get = mock.Mock(**get)
+        return client
+
+    def _response(self, body):
+        response = mock.Mock()
+        response.json.return_value = body
+        return response
+
+    def test_username_and_full_name(self):
+        client = self._client(
+            return_value=self._response({"username": "agent", "full_name": "Site Agent"})
+        )
+        self.assertEqual(utils._agent_user(client), "agent (Site Agent)")
+        get = client.get_httpx_client.return_value.get
+        self.assertEqual(get.call_args.args, ("/api/users/me/",))
+        self.assertEqual(
+            get.call_args.kwargs["timeout"], utils._AGENT_USER_LOOKUP_TIMEOUT_SECONDS
+        )
+
+    def test_username_only(self):
+        client = self._client(return_value=self._response({"username": "agent"}))
+        self.assertEqual(utils._agent_user(client), "agent")
+
+    def test_no_username(self):
+        client = self._client(return_value=self._response({"full_name": "X"}))
+        self.assertIsNone(utils._agent_user(client))
+
+    def test_request_fails(self):
+        client = self._client(side_effect=httpx.TimeoutException("slow"))
+        self.assertIsNone(utils._agent_user(client))
 
 
 class TestSetupStompSubscriptionsIntegration(unittest.TestCase):
