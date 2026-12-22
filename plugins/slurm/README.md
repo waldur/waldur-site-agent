@@ -936,6 +936,9 @@ a live agent or other test runs.
 `waldur_site_diagnostics -c config.yaml` checks the configuration, the SLURM
 version, the binaries and the connection to the cluster, and exits non-zero on
 failure. For one account, use `waldur_site_diagnose_slurm_account` (above).
+[What a Waldur resource looks like in SLURM](docs/account-layout.md) lists the
+accounts, associations, limits and QoS to expect for one resource, with read-only
+commands to check each of them by hand.
 
 ### Verifying a raw-usage reset on the cluster
 
@@ -972,6 +975,7 @@ sacctmgr show assoc account=waldur_project123 \
 ## See also
 
 - [Configuration reference](../../docs/configuration.md)
+- [What a Waldur resource looks like in SLURM](docs/account-layout.md)
 - [Upgrading the SLURM plugin](docs/upgrading.md)
 - [Usage reporting setup](../../docs/slurm-usage-reporting-setup.md)
 - [Storage quotas](../../docs/slurm-storage-quotas.md)
