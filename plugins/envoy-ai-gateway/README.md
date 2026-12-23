@@ -73,7 +73,8 @@ entries move between them:
 - **create (order)**: register the resource under the backend id the order processor generates
   (`{allocation_prefix}{resource slug}`) and surface the gateway endpoint on it. The agent then
   generates two keys, adds each as a `<backend_id>-<n>: key` entry to the **active** Secret, and
-  reports it to Waldur. Two, so one key keeps serving while the other is rotated. On an offering
+  reports it to Waldur. Two, so one key keeps serving while the other is rotated; the
+  `api_keys_per_resource` backend setting changes the number. On an offering
   with the `enable_api_key_provisioning` plugin option the resource starts with **no keys**
   instead: users request their own, one at a time (see the per-key lifecycle below), and a
   replacement can be requested before the old key is deleted. A restored resource follows the
@@ -226,6 +227,7 @@ offerings:
       apikey_secret: "envoy-ai-gateway-apikeys"   # optional, this is the default
       blocked_secret: null                         # optional, defaults to <apikey_secret>-blocked
       kubeconfig_path: null                        # omit to use in-cluster config
+      api_keys_per_resource: 2                     # optional, keys a new resource starts with
       # --- usage reporting backend (envoy-usage) ---
       api_url: "http://usage-warehouse:9000"
       api_token: null

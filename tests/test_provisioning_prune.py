@@ -82,13 +82,13 @@ class TestProvisioningPrune(unittest.TestCase):
 
         self.assertEqual(calls, ["prune", "mint"])
 
-    def test_minting_tops_up_to_the_cap_rather_than_adding_a_full_set(
+    def test_minting_tops_up_to_the_target_rather_than_adding_a_full_set(
         self, mock_known, mock_created
     ):
         """A re-processed create order must not double the resource's key count.
 
         The prune keeps what Waldur holds, so minting a full set on top of it ends
-        with four live keys against a documented cap of two.
+        with four live keys against a target of two.
         """
         mock_known.return_value = ["cid-held-1", "cid-held-2"]
         backend = _backend()

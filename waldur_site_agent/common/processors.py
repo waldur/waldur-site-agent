@@ -1507,11 +1507,11 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
     ) -> None:
         """Generate the resource's API keys and report each to Waldur.
 
-        The agent decides the count. By default it is two, so one can be rotated
-        with no downtime. Keys are reported as they are applied, so a failure
-        part-way leaves the already-reported keys usable and the rest unminted;
-        without per-key management there is no add command, so a shortfall is
-        only recovered by a restore.
+        The agent decides the count: ``api_keys_per_resource`` in the backend
+        settings, or two, so one can be rotated with no downtime. Keys are reported
+        as they are applied, so a failure part-way leaves the already-reported keys
+        usable and the rest unminted; without per-key management there is no add
+        command, so a shortfall is only recovered by a restore.
         Runs on both fresh creates and restores/re-creates — a restored resource
         has no keys (they were removed on terminate), so it must be re-provisioned
         or it would come back with no way to authenticate.
@@ -1533,7 +1533,9 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 waldur_resource.uuid.hex,
                 backend_resource_info.backend_id,
                 self.resource_backend,
-                count=0 if minted_on_request else None,
+                count=0
+                if minted_on_request
+                else resource_api_keys.configured_key_count(self.offering.backend_settings),
             )
         except Exception as e:
             logger.warning("Failed to provision the resource API keys: %s", e)

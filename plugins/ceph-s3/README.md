@@ -54,7 +54,7 @@ Docker and its configuration kept in Waldur, see the
   not billed
 - **Safety Quota Enforcement**: an ordered ceiling is applied as both a RadosGW
   user quota (the tenant total) and a bucket quota (per bucket)
-- **Credential Management**: two S3 access keys per resource, encrypted in Waldur and
+- **Credential Management**: two S3 access keys per resource by default, encrypted in Waldur and
   managed from the portal (reveal / rotate). The count is fixed at provisioning —
   rotation replaces a key's value in place, so there is no add or revoke
 
@@ -350,6 +350,8 @@ backend starts.
 - **`allocation_prefix`**: not used by new resources. Resources from before one
   tenant per resource have uids built from it (`waldur-<slug>`), and keep them;
   see [Resources from before one tenant per resource](#resources-from-before-one-tenant-per-resource)
+- **`api_keys_per_resource`** (optional, default: `2`): access keys a new or restored
+  resource starts with, at least 1. With 1, rotating the key interrupts clients
 - **`default_placement`** (optional): Default placement rule for new users
 - **`default_storage_class`** (optional): Default storage class for new users,
   within `default_placement`, which it requires: RGW applies a storage class only
@@ -561,7 +563,7 @@ Storage is billed in **GB-days** — the area under the storage curve over the
 billing period, not a reading taken at report time. Object counts are not billed.
 
 Usage is metered **per resource**, not per key: the series is the S3 user's, so
-the resource's two access keys never enter the calculation and rotating one
+the resource's access keys never enter the calculation and rotating one
 cannot change a bill.
 
 ### Reporting from RGW itself (`rgw_usage`)
@@ -822,7 +824,7 @@ the resource.
 
 ### S3 Connection
 
-Credentials are **not** in resource metadata. Each resource owns two S3 access keys, stored
+Credentials are **not** in resource metadata. Each resource owns two S3 access keys by default, stored
 encrypted in Waldur and revealed or rotated per key from the portal (see
 `waldur-mastermind/docs/resource-api-keys.md`). Metadata carries only the non-secret
 connection info, and the S3 endpoint is also published as a resource access endpoint:
@@ -856,7 +858,7 @@ Your access key is on the **API keys** tab — click Reveal for the secret.
 The agent mints both halves of each pair, applies them to the S3 user, and only then
 reports them to Waldur — so a stored key is always one RadosGW already accepts. Rotation
 replaces the access key as well as the secret, applying the new pair before dropping the
-old one, so the resource's other key keeps working throughout.
+old one, so the resource's other key, if it has one, keeps working throughout.
 
 **Every credential that works is one Waldur can rotate.** Two things would otherwise
 break that:
@@ -1217,7 +1219,7 @@ Set the top-level `log_level: DEBUG` in the agent configuration.
 2. **User Creation**: Plugin renders the resource's tenant and creates its `root` user there;
    the tenant becomes the backend id
 3. **Quota Application**: ceilings applied as user and bucket quotas
-4. **Key Provisioning**: Two access keys minted, applied, and reported to Waldur encrypted;
+4. **Key Provisioning**: Two access keys (by default) minted, applied, and reported to Waldur encrypted;
    RGW mints none of its own
 5. **Usage Tracking**: storage billed in GB-days per billing period, integrated from
    croit's statistics (`croit_usage`) or accrued from bucket sizes (`rgw_usage`)

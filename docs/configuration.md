@@ -770,6 +770,18 @@ These settings can be used in `backend_settings` for any backend type.
 - **Description**: On a terminate order, set every component limit of the backend resource to 0
   instead of deleting it. The account and its data stay on the backend.
 
+### `api_keys_per_resource`
+
+- **Type**: Integer, at least 1
+- **Default**: `2`
+- **Description**: How many API keys a new or restored resource starts with, on a backend that
+  manages resource API keys (Envoy AI Gateway, LiteLLM, Ceph S3). With 1 there is no second key
+  to use while the first is rotated, so rotation interrupts clients.
+  Resources that already exist keep the keys they have. Not used when the offering sets
+  `enable_api_key_provisioning` in Waldur and the backend can create keys on request (Envoy AI
+  Gateway, LiteLLM): those resources start with no keys. An invalid value is logged and the
+  default is used.
+
 ### Home directory settings
 
 Backends that create POSIX home directories (SLURM, and the standalone

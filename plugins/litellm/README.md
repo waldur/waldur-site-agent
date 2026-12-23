@@ -293,7 +293,8 @@ Turn on `plugin_options.enable_api_key_provisioning` on the Waldur offering and 
 a resource's keys one by one: a manager requests a key (for a person, if they like), gives it
 its own limits and model list, pauses, resumes and deletes it, and Waldur reads each key's
 usage. The plugin carries out each command on the proxy, then acknowledges it to Waldur. An
-offering without the option behaves as before: two keys per resource, reveal and rotate.
+offering without the option behaves as before: two keys per resource (`api_keys_per_resource`),
+reveal and rotate.
 
 | Command | What happens on the proxy |
 |---|---|
@@ -1638,6 +1639,7 @@ block.
 | `verify_ssl` | no | `true` | Verify the proxy's TLS certificate |
 | `timeout` | no | `30` | Per-request timeout in seconds |
 | `resource_backend_id_source` | no | `uuid` | `uuid` or `slug`; see [below](#where-the-backend_id-comes-from) |
+| `api_keys_per_resource` | no | `2` | Keys a new or restored resource starts with, unless keys are managed one by one |
 | `ownership_retention_months` | no | `12` | Months, incl. the current one, a removed member is kept; see [ownership] |
 | `openwebui` | no | — | Chat surface; see [The chat surface](#the-chat-surface-open-webui) |
 

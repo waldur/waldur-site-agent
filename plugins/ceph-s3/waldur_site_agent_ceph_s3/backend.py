@@ -65,12 +65,8 @@ _ACCESS_KEY_LENGTH = 20
 _SECRET_KEY_LENGTH = 40
 _ACCESS_KEY_ALPHABET = string.ascii_uppercase + string.digits
 # Two keys is what makes rotation zero-downtime: one stays usable while the other is
-# replaced. The cap lives here rather than in mastermind because the sensible maximum
-# is backend-specific — mastermind deliberately places no global limit. The default is
-# the core's, because common.utils reconciles the count against what Waldur already
-# holds and so has to agree with this module on the target.
+# replaced.
 _DEFAULT_KEY_COUNT = DEFAULT_RESOURCE_KEY_COUNT
-_MAX_KEY_COUNT = 2
 
 # The core defaults allocation_prefix to "", which would put a uid built from a
 # consumer-chosen name straight into the cluster's global namespace. Waldur-managed
@@ -888,13 +884,11 @@ class CephS3Backend(backends.BaseBackend):
     def generate_resource_keys(
         self, resource_backend_id: str, count: int = _DEFAULT_KEY_COUNT
     ) -> Iterator[dict]:
-        """Mint up to two access/secret pairs, applying and yielding one at a time.
-
-        Two is the cap: one key stays usable while the other is rotated.
+        """Mint ``count`` access/secret pairs, applying and yielding one at a time.
 
         Yields rather than returns so the caller reports each pair before the next
-        is applied. Applying both first meant a failure on the second left the
-        first live on RGW with no row in Waldur — and no way back, since every
+        is applied. Applying them all first meant a failure part-way left the
+        earlier ones live on RGW with no row in Waldur — and no way back, since every
         recovery path needs a client_id Waldur holds.
 
         Purely additive -- RGW creates the user without a key of its own, so there
@@ -903,20 +897,11 @@ class CephS3Backend(backends.BaseBackend):
 
         Args:
             resource_backend_id: S3 username
-            count: How many pairs to mint, capped at two
+            count: How many pairs to mint
 
         Yields:
             {"client_id": access key, "api_key": secret key} dictionaries
         """
-        if count > _MAX_KEY_COUNT:
-            logger.warning(
-                "Capping the requested %d S3 keys for user %s at %d",
-                count,
-                resource_backend_id,
-                _MAX_KEY_COUNT,
-            )
-            count = _MAX_KEY_COUNT
-
         resource_backend_id = self._rgw_uid(resource_backend_id)
         self._refuse_foreign_user(resource_backend_id)
 
