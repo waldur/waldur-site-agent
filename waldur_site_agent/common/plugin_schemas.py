@@ -180,6 +180,16 @@ class CommonBackendSettingsSchema(PluginBackendSettingsSchema):
     periodic_limits: dict[str, Any] | None = Field(
         default=None, description="Periodic limits subscription (event mode)"
     )
+    # Strict, as provisioning ignores a quoted or fractional number.
+    api_keys_per_resource: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        description=(
+            "Number of API keys a new or restored resource starts with (default 2). Only "
+            "for backends that manage API keys; ignored where users request their own keys"
+        ),
+    )
 
 
 class HomedirSettingsSchema(CommonBackendSettingsSchema):

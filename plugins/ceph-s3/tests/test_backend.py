@@ -1058,10 +1058,10 @@ class TestCephS3Backend:
         mock_client.delete_user_key.assert_not_called()
 
     @patch("waldur_site_agent_ceph_s3.backend.RadosGWClient")
-    def test_generate_resource_keys_is_capped_at_two(
+    def test_generate_resource_keys_mints_as_many_as_asked(
         self, mock_client_class, backend_settings, backend_components, mock_client
     ):
-        """Test the two-key cap that keeps one key usable during a rotation."""
+        """Test that the plugin sets no maximum of its own."""
         mock_client_class.return_value = mock_client
         mock_client.list_user_keys.return_value = []
         backend = CephS3Backend(backend_settings, backend_components)
@@ -1069,8 +1069,8 @@ class TestCephS3Backend:
 
         keys = list(backend.generate_resource_keys("waldur-u", count=5))
 
-        assert len(keys) == 2
-        assert mock_client.create_user_key.call_count == 2
+        assert len({key["client_id"] for key in keys}) == 5
+        assert mock_client.create_user_key.call_count == 5
 
     @patch("waldur_site_agent_ceph_s3.backend.RadosGWClient")
     def test_rotate_applies_the_new_key_before_dropping_the_old(
@@ -1100,7 +1100,7 @@ class TestCephS3Backend:
     def test_rotation_leaves_the_sibling_key_live(
         self, mock_client_class, backend_settings, backend_components, mock_client
     ):
-        """Zero downtime is what the two-key cap buys, so assert the end state.
+        """Zero downtime is what the second key buys, so assert the end state.
 
         Call ordering says the new key lands before the old one goes; it says
         nothing about the *other* key, and a rotation that took both would leave

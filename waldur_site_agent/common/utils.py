@@ -2098,7 +2098,7 @@ def provision_resource_api_keys(
     resource_uuid: str,
     resource_backend_id: str,
     backend,  # noqa: ANN001 - BaseBackend would be a circular import
-    count: int | None = None,
+    count: int = DEFAULT_RESOURCE_KEY_COUNT,
 ) -> None:
     """Generate keys in the backend and report each to Waldur (encrypted).
 
@@ -2126,11 +2126,10 @@ def provision_resource_api_keys(
 
     # The count is a target for the resource, not an amount to add. The prune above
     # keeps every key Waldur already holds, so minting a full set on top of one
-    # would leave a re-processed create order with four live keys against a cap of
-    # two. An unknown set (None) still mints the full count: it cannot be told apart
+    # would leave a re-processed create order with four live keys against a target
+    # of two. An unknown set (None) still mints the full count: it cannot be told apart
     # from "Waldur holds none", and there is no add command to make up a shortfall.
-    target = DEFAULT_RESOURCE_KEY_COUNT if count is None else count
-    missing = max(0, target - len(known_client_ids or []))
+    missing = max(0, count - len(known_client_ids or []))
 
     for key in backend.generate_resource_keys(resource_backend_id, count=missing):
         marketplace_resource_api_keys_report_created.sync(

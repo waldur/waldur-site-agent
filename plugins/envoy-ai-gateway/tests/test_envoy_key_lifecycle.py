@@ -584,9 +584,12 @@ def test_pausing_prefers_a_live_value_over_a_plain_blocked_copy() -> None:
 # run for real; Waldur is stubbed.
 
 
-def _provision(backend: EnvoyAIGatewayBackend, managed: bool) -> mock.Mock:
+def _provision(
+    backend: EnvoyAIGatewayBackend, managed: bool, settings: dict | None = None
+) -> mock.Mock:
     """Provision keys as the order processor does after creating the resource."""
     processor = mock.Mock(resource_backend=backend)
+    processor.offering.backend_settings = settings or {}
     resource = SimpleNamespace(
         uuid=uuid.UUID(int=1),
         offering_plugin_options=ResourceOfferingPluginOptions.from_dict(
@@ -638,6 +641,15 @@ def test_a_resource_without_key_management_starts_with_the_pair() -> None:
 
     assert set(api.secrets[ACTIVE]) == {"res-1-1", "res-1-2"}
     assert report_created.sync.call_count == 2
+
+
+def test_a_resource_starts_with_the_configured_number_of_keys() -> None:
+    backend, api = _backend()
+
+    report_created = _provision(backend, managed=False, settings={"api_keys_per_resource": 3})
+
+    assert set(api.secrets[ACTIVE]) == {"res-1-1", "res-1-2", "res-1-3"}
+    assert report_created.sync.call_count == 3
 
 
 def test_the_first_key_requested_serves() -> None:

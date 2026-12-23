@@ -227,14 +227,15 @@ def test_generate_numbers_slots_past_the_existing_ones() -> None:
     backend.litellm_client.generate_key.side_effect = [
         {"key": "sk-2"},
         {"key": "sk-3"},
+        {"key": "sk-4"},
     ]
 
-    keys = list(backend.generate_resource_keys(RID, count=2))
+    keys = list(backend.generate_resource_keys(RID, count=3))
 
     # Slot 1 is live and LiteLLM rejects a duplicate alias outright, so reusing it
     # would fail the cycle rather than quietly replace a key.
-    assert [key["client_id"] for key in keys] == [f"{RID}-2", f"{RID}-3"]
-    assert [key["api_key"] for key in keys] == ["sk-2", "sk-3"]
+    assert [key["client_id"] for key in keys] == [f"{RID}-2", f"{RID}-3", f"{RID}-4"]
+    assert [key["api_key"] for key in keys] == ["sk-2", "sk-3", "sk-4"]
 
 
 def test_generate_yields_each_key_before_minting_the_next() -> None:

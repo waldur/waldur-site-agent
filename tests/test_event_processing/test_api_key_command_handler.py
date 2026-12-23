@@ -252,10 +252,11 @@ class TestCreateResourceProvisionsKeys(unittest.TestCase):
     a restored resource is re-provisioned instead of coming back with no keys (F12).
     """
 
-    def _run(self, supports, managed=False, lifecycle=False):
+    def _run(self, supports, managed=False, lifecycle=False, settings=None):
         from waldur_site_agent.backend.structures import BackendResourceInfo
 
         processor = mock.Mock()
+        processor.offering.backend_settings = settings or {}
         processor.resource_backend = mock.Mock()
         processor.resource_backend.supports_resource_api_keys = supports
         processor.resource_backend.supports_resource_api_key_lifecycle = lifecycle
@@ -276,7 +277,7 @@ class TestCreateResourceProvisionsKeys(unittest.TestCase):
             resource.uuid.hex,
             "cid",
             processor.resource_backend,
-            count=None,
+            count=2,
         )
 
     def test_skipped_for_other_backends(self, mock_prov):
@@ -295,7 +296,7 @@ class TestCreateResourceProvisionsKeys(unittest.TestCase):
     def test_mints_the_pair_without_key_management(self, mock_prov):
         """Rotation is the only way to replace a key there, so the pair stays."""
         self._run(True, managed=False, lifecycle=True)
-        self.assertIsNone(mock_prov.call_args.kwargs["count"])
+        self.assertEqual(mock_prov.call_args.kwargs["count"], 2)
 
     def test_mints_the_pair_on_a_backend_that_cannot_mint_on_request(self, mock_prov):
         """The option is the offering's, and nothing ties it to a backend like ceph-s3.
@@ -303,7 +304,23 @@ class TestCreateResourceProvisionsKeys(unittest.TestCase):
         Without a per-key mint, a resource with no keys would have no way to get one.
         """
         self._run(True, managed=True, lifecycle=False)
-        self.assertIsNone(mock_prov.call_args.kwargs["count"])
+        self.assertEqual(mock_prov.call_args.kwargs["count"], 2)
+
+    def test_the_configured_count_replaces_the_pair(self, mock_prov):
+        self._run(True, settings={"api_keys_per_resource": 3})
+        self.assertEqual(mock_prov.call_args.kwargs["count"], 3)
+
+    def test_the_configured_count_does_not_apply_where_users_request_keys(self, mock_prov):
+        self._run(True, managed=True, lifecycle=True, settings={"api_keys_per_resource": 3})
+        self.assertEqual(mock_prov.call_args.kwargs["count"], 0)
+
+    def test_an_unusable_count_is_reported_and_the_pair_is_minted(self, mock_prov):
+        """Settings problems only warn at load, so a bad value reaches provisioning."""
+        for value in (0, -1, "3", 1.5, True):
+            with self.subTest(value=value), self.assertLogs(level="WARNING") as logs:
+                self._run(True, settings={"api_keys_per_resource": value})
+            self.assertEqual(mock_prov.call_args.kwargs["count"], 2)
+            self.assertIn("api_keys_per_resource", "".join(logs.output))
 
 
 class TestApiKeySubscription(unittest.TestCase):

@@ -9,7 +9,7 @@ What a consumer gets for each order:
 
 - an RGW **tenant** of their own with one S3 user in it, or, in account mode, an **RGW account**
   whose IAM they run themselves;
-- **two S3 access keys**, revealed and rotated on the resource's API keys tab in Waldur;
+- **two S3 access keys** by default (`api_keys_per_resource`), revealed and rotated on the resource's API keys tab in Waldur;
 - a **storage ceiling** they choose when ordering, applied as RGW quotas, which they can raise or
   lower later;
 - billing for **storage in GB-days**, and optionally **data in, data out and requests**.
@@ -107,7 +107,7 @@ rotating keys works without it, and the per-key governance it adds is not suppor
 | | User mode (default) | Account mode (`rgw_accounts: true`) |
 | - | ------------------- | ----------------------------------- |
 | Each resource is | a tenant with one S3 user, `root` | a tenant with an RGW account, root user `root` |
-| The consumer can | use the two keys Waldur gives them | also create IAM users, keys, groups and policies in the account |
+| The consumer can | use the keys Waldur gives them (two by default) | also create IAM users, keys, groups and policies in the account |
 | The ceiling applies to | the user, and to each bucket | the account (including its IAM users' buckets), and to each bucket |
 | Ceph version | any | 20.2.2 or later |
 
@@ -326,7 +326,7 @@ pair; see [Next to waldur-docker-compose](docker.md#next-to-waldur-docker-compos
   the data and the resource as they were. Once the consumer has removed the buckets, terminate again. In account
   mode the agent then removes the IAM users, roles and groups the consumer created, and the account.
 - **Keys.** Rotating a key on the API keys tab replaces it at RGW before Waldur shows the new one;
-  the resource's other key keeps working throughout. IAM users and keys a consumer created in
+  the resource's other key, if it has one, keeps working throughout. IAM users and keys a consumer created in
   account mode are theirs, and a rotation does not touch them.
 - **Configuration changes** are made in Waldur, under **Integration → Agent configuration**, and
   apply when the agent restarts: `docker compose restart` in `/opt/waldur-site-agent`.

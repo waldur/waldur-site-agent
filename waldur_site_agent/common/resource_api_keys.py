@@ -59,7 +59,11 @@ from waldur_api_client.models.resource_field_enum import ResourceFieldEnum
 from waldur_api_client.models.resource_state import ResourceState
 from waldur_api_client.types import UNSET, Unset
 
-from waldur_site_agent.backend import UNASSIGNED_USAGE_SUFFIX, logger
+from waldur_site_agent.backend import (
+    DEFAULT_RESOURCE_KEY_COUNT,
+    UNASSIGNED_USAGE_SUFFIX,
+    logger,
+)
 from waldur_site_agent.common import spending_limits, structures, utils
 from waldur_site_agent.common.healthz import touch_heartbeat
 
@@ -849,6 +853,23 @@ def _previous_month(period: datetime.date, final_report_days: int) -> datetime.d
 def manages_api_keys(waldur_resource: object) -> bool:
     """Whether the resource's offering has per-key governance turned on in Waldur."""
     return bool(_plugin_option(waldur_resource, "enable_api_key_provisioning"))
+
+
+def configured_key_count(backend_settings: dict) -> int:
+    """How many keys a resource starts with: the offering's setting, or the default.
+
+    Checked here as well as in the settings schema: a schema problem is only logged,
+    so an unusable value still arrives, and would leave the resource with no keys.
+    """
+    count = backend_settings.get("api_keys_per_resource")
+    if count is None:
+        return DEFAULT_RESOURCE_KEY_COUNT
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        logger.warning(
+            "Ignoring api_keys_per_resource %r: it must be a whole number of at least 1", count
+        )
+        return DEFAULT_RESOURCE_KEY_COUNT
+    return count
 
 
 # A terminate that deleted the keys and then failed leaves the resource ERRED with its

@@ -93,3 +93,11 @@ def test_croit_management_keys_are_reported(backend, caplog):
         _load(settings, backend)
     warnings = _schema_warnings(caplog)
     assert any("api_url" in m for m in warnings), warnings
+
+
+@pytest.mark.parametrize("count", [1, 5])
+def test_a_usable_key_count_is_accepted(count, caplog):
+    settings = {**copy.deepcopy(VALID_SETTINGS), "api_keys_per_resource": count}
+    with caplog.at_level(logging.WARNING):
+        _load(settings, "ceph_s3")
+    assert _schema_warnings(caplog) == []
