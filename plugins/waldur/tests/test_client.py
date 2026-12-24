@@ -717,3 +717,67 @@ class TestListFilters:
         if "page_size" not in query:
             sent.pop("page_size", None)  # sync_all adds its own
         assert sent == query
+
+
+class TestPagination:
+    """Waldur B serves 10 items a page unless asked for more, and at most 300."""
+
+    ITEM_COUNT = 250
+
+    @pytest.fixture()
+    def requests(self, client):
+        """Serve ITEM_COUNT items to every listing, a page at a time like Waldur does."""
+        received = []
+
+        def respond(request):
+            received.append(request)
+            params = request.url.params
+            page = int(params.get("page", 1))
+            page_size = min(int(params.get("page_size", 10)), 300)
+            start = (page - 1) * page_size
+            numbers = range(self.ITEM_COUNT)[start : start + page_size]
+            headers = {}
+            if start + page_size < self.ITEM_COUNT:
+                next_url = request.url.copy_set_param("page", page + 1)
+                headers["Link"] = f'<{next_url}>; rel="next"'
+            return httpx.Response(200, json=[self._item(n) for n in numbers], headers=headers)
+
+        client._api_client.set_httpx_client(
+            httpx.Client(
+                base_url="https://waldur-b.example.com", transport=httpx.MockTransport(respond)
+            )
+        )
+        return received
+
+    @staticmethod
+    def _item(number):
+        """Return what the tests read of a resource, an order and a project user."""
+        return {
+            "uuid": str(UUID(int=number)),
+            "user_uuid": str(UUID(int=number)),
+            "role_name": "PROJECT.ADMIN",
+        }
+
+    @property
+    def _all_uuids(self):
+        return [str(UUID(int=n)) for n in range(self.ITEM_COUNT)]
+
+    def test_list_resources(self, client, requests):
+        assert [r.name for r in client.list_resources()] == self._all_uuids
+        for request in requests:
+            assert request.url.params["offering_uuid"] == client.offering_uuid
+
+    def test_list_marketplace_orders(self, client, requests):
+        orders = client.list_marketplace_orders(offering_uuid=RESOURCE_UUID)
+        assert [str(order.uuid) for order in orders] == self._all_uuids
+
+    def test_list_project_users(self, client, requests):
+        users = client.list_project_users(PROJECT_UUID)
+        assert [str(user.user_uuid) for user in users] == self._all_uuids
+
+    def test_ping_requests_one_item_of_each_listing(self, client, requests):
+        assert client.ping() is True
+        assert [(r.url.path, r.url.params["page_size"]) for r in requests] == [
+            ("/api/marketplace-resources/", "1"),
+            ("/api/marketplace-orders/", "1"),
+        ]
