@@ -11,7 +11,7 @@ import datetime
 import logging
 import time
 from http import HTTPStatus
-from typing import Any
+from typing import Literal
 from uuid import UUID
 
 from waldur_api_client.api.marketplace_orders import marketplace_orders_list
@@ -33,6 +33,7 @@ from waldur_api_client.models.component_usage import ComponentUsage
 from waldur_api_client.models.component_user_usage import ComponentUserUsage
 from waldur_api_client.models.generic_order_attributes import GenericOrderAttributes
 from waldur_api_client.models.oecd_fos_2007_code_enum import OecdFos2007CodeEnum
+from waldur_api_client.models.offering_user_state import OfferingUserState
 from waldur_api_client.models.order_create_request import OrderCreateRequest
 from waldur_api_client.models.order_create_request_limits import (
     OrderCreateRequestLimits,
@@ -49,6 +50,7 @@ from waldur_api_client.models.remote_eduteams_request_request import (
 from waldur_api_client.models.request_types import RequestTypes
 from waldur_api_client.models.resource import Resource
 from waldur_api_client.models.resource_end_date_request import ResourceEndDateRequest
+from waldur_api_client.models.resource_field_enum import ResourceFieldEnum
 from waldur_api_client.models.resource_terminate_request import ResourceTerminateRequest
 from waldur_api_client.models.resource_update_limits_request import (
     ResourceUpdateLimitsRequest,
@@ -282,17 +284,11 @@ class WaldurClient(BaseClient):
         state: list[OrderState] | None = None,
     ) -> list[OrderDetails]:
         """List marketplace orders on Waldur B, optionally filtered by offering."""
-        kwargs: dict[str, Any] = {}
-        if offering_uuid is not None:
-            kwargs["offering_uuid"] = offering_uuid
-        if page_size is not None:
-            kwargs["page_size"] = page_size
-        if state is not None:
-            kwargs["state"] = state
-
         return marketplace_orders_list.sync(
             client=self._api_client,
-            **kwargs,
+            offering_uuid=offering_uuid if offering_uuid is not None else UNSET,
+            page_size=page_size if page_size is not None else UNSET,
+            state=state if state is not None else UNSET,
         )
 
     def poll_order_completion(
@@ -340,7 +336,7 @@ class WaldurClient(BaseClient):
     def get_marketplace_resource(
         self,
         resource_uuid: UUID,
-        field: list | None = None,
+        field: list[ResourceFieldEnum] | None = None,
     ) -> Resource:
         """Retrieve a marketplace resource by UUID from Waldur B.
 
@@ -349,14 +345,10 @@ class WaldurClient(BaseClient):
             field: Optional list of ResourceFieldEnum values to limit
                 the response to specific fields.
         """
-        kwargs = {}
-        if field is not None:
-            kwargs["field"] = field
-
         return marketplace_resources_retrieve.sync(
             uuid=resource_uuid,
             client=self._api_client,
-            **kwargs,
+            field=field if field is not None else UNSET,
         )
 
     def list_marketplace_resources(
@@ -364,13 +356,9 @@ class WaldurClient(BaseClient):
         offering_uuid: UUID | None = None,
     ) -> list[Resource]:
         """List marketplace resources, optionally filtered by offering."""
-        kwargs = {}
-        if offering_uuid:
-            kwargs["offering_uuid"] = [offering_uuid]
-
         return marketplace_resources_list.sync(
             client=self._api_client,
-            **kwargs,
+            offering_uuid=[offering_uuid] if offering_uuid is not None else UNSET,
         )
 
     def set_resource_end_date(
@@ -646,7 +634,7 @@ class WaldurClient(BaseClient):
     def list_offering_users(
         self,
         offering_uuid: str,
-        state: list | None = None,
+        state: list[OfferingUserState] | None = None,
         is_restricted: bool = False,
     ) -> list:
         """List offering users on Waldur B for a given offering.
@@ -663,15 +651,12 @@ class WaldurClient(BaseClient):
             marketplace_offering_users_list,
         )
 
-        kwargs: dict = {
-            "client": self._api_client,
-            "offering_uuid": [UUID(offering_uuid)],
-            "is_restricted": is_restricted,
-        }
-        if state:
-            kwargs["state"] = state
-
-        return marketplace_offering_users_list.sync_all(**kwargs)
+        return marketplace_offering_users_list.sync_all(
+            client=self._api_client,
+            offering_uuid=[UUID(offering_uuid)],
+            is_restricted=is_restricted,
+            state=state or UNSET,
+        )
 
     def resolve_user_by_cuid(self, cuid: str) -> UUID | None:
         """Resolve a user on Waldur B by eduTeams CUID.
@@ -748,7 +733,7 @@ class WaldurClient(BaseClient):
         return None
 
     def resolve_user_by_field(
-        self, value: str, field: str = "email"
+        self, value: str, field: Literal["email", "username"] = "email"
     ) -> UUID | None:
         """Resolve a user on Waldur B by email or username.
 
@@ -762,11 +747,10 @@ class WaldurClient(BaseClient):
         from waldur_api_client.api.users import users_list  # noqa: PLC0415
 
         try:
-            kwargs = {field: value}
-            users = users_list.sync(
-                client=self._api_client,
-                **kwargs,
-            )
+            if field == "email":
+                users = users_list.sync(client=self._api_client, email=value)
+            else:
+                users = users_list.sync(client=self._api_client, username=value)
             if users:
                 user = users[0]
                 return user.uuid if not isinstance(user.uuid, type(UNSET)) else None
@@ -813,14 +797,13 @@ class WaldurClient(BaseClient):
             marketplace_component_user_usages_list,
         )
 
-        kwargs: dict = {
-            "client": self._api_client,
-            "resource_uuid": resource_uuid,
-        }
-        if billing_period is not None:
-            kwargs["component_usage_billing_period"] = billing_period
-
-        return marketplace_component_user_usages_list.sync_all(**kwargs)
+        return marketplace_component_user_usages_list.sync_all(
+            client=self._api_client,
+            resource_uuid=resource_uuid,
+            component_usage_billing_period=(
+                billing_period if billing_period is not None else UNSET
+            ),
+        )
 
     # --- BaseClient Abstract Method Implementations ---
 
