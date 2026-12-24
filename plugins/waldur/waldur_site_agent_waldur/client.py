@@ -283,12 +283,23 @@ class WaldurClient(BaseClient):
         page_size: int | None = None,
         state: list[OrderState] | None = None,
     ) -> list[OrderDetails]:
-        """List marketplace orders on Waldur B, optionally filtered by offering."""
-        return marketplace_orders_list.sync(
+        """List marketplace orders on Waldur B, optionally filtered by offering.
+
+        Returns every order, or only the first page when ``page_size`` is given.
+        """
+        offering_filter = offering_uuid if offering_uuid is not None else UNSET
+        state_filter = state if state is not None else UNSET
+        if page_size is not None:
+            return marketplace_orders_list.sync(
+                client=self._api_client,
+                offering_uuid=offering_filter,
+                page_size=page_size,
+                state=state_filter,
+            )
+        return marketplace_orders_list.sync_all(
             client=self._api_client,
-            offering_uuid=offering_uuid if offering_uuid is not None else UNSET,
-            page_size=page_size if page_size is not None else UNSET,
-            state=state if state is not None else UNSET,
+            offering_uuid=offering_filter,
+            state=state_filter,
         )
 
     def poll_order_completion(
@@ -354,11 +365,22 @@ class WaldurClient(BaseClient):
     def list_marketplace_resources(
         self,
         offering_uuid: UUID | None = None,
+        page_size: int | None = None,
     ) -> list[Resource]:
-        """List marketplace resources, optionally filtered by offering."""
-        return marketplace_resources_list.sync(
+        """List marketplace resources on Waldur B, optionally filtered by offering.
+
+        Returns every resource, or only the first page when ``page_size`` is given.
+        """
+        offering_filter = [offering_uuid] if offering_uuid is not None else UNSET
+        if page_size is not None:
+            return marketplace_resources_list.sync(
+                client=self._api_client,
+                offering_uuid=offering_filter,
+                page_size=page_size,
+            )
+        return marketplace_resources_list.sync_all(
             client=self._api_client,
-            offering_uuid=[offering_uuid] if offering_uuid is not None else UNSET,
+            offering_uuid=offering_filter,
         )
 
     def set_resource_end_date(
@@ -372,7 +394,10 @@ class WaldurClient(BaseClient):
         )
 
     def get_resource_team(self, resource_uuid: UUID) -> list:
-        """Get the team (users) associated with a resource on Waldur B."""
+        """Get the team (users) associated with a resource on Waldur B.
+
+        The endpoint is not paginated: one request returns the whole team.
+        """
         return marketplace_resources_team_list.sync(
             uuid=resource_uuid,
             client=self._api_client,
@@ -626,7 +651,7 @@ class WaldurClient(BaseClient):
         """List users of a project on Waldur B."""
         from waldur_api_client.api.projects import projects_list_users_list  # noqa: PLC0415
 
-        return projects_list_users_list.sync(
+        return projects_list_users_list.sync_all(
             uuid=project_uuid,
             client=self._api_client,
         )
@@ -983,7 +1008,7 @@ class WaldurClient(BaseClient):
         """Test connectivity to Waldur B."""
         offering_uuid = UUID(self.offering_uuid)
         try:
-            self.list_marketplace_resources(offering_uuid=offering_uuid)
+            self.list_marketplace_resources(offering_uuid=offering_uuid, page_size=1)
             self.list_marketplace_orders(offering_uuid=offering_uuid, page_size=1)
         except Exception:
             logger.exception(
