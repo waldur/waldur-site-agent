@@ -148,7 +148,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
     BASE_URL = "https://waldur.example.com"
 
     def setUp(self) -> None:
-        self.resource_uuid = "10a0f810be1c43bbb651e8cbdbb90198"
+        self.resource_uuid = "10a0f810-be1c-43bb-b651-e8cbdbb90198"
         self.waldur_resource = {
             "uuid": self.resource_uuid,
             "name": "alloc-01",
@@ -159,7 +159,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
             "components": [
                 {"type": "cpu"},
             ],
-            "customer_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
         }
         self.client = AuthenticatedClient(
             base_url=self.BASE_URL, token=OFFERING.api_token, headers={}
@@ -210,7 +210,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[{
-            "uuid": uuid.uuid4().hex,
+            "uuid": str(uuid.uuid4()),
             "type": "cpu",
             "usage": "100.0000",
         }])
@@ -222,7 +222,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
         proc = self._build_processor()
         # build a minimal waldur_resource Pydantic-ish object
         waldur_resource = mock.MagicMock()
-        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.uuid = uuid.UUID(self.resource_uuid)
         waldur_resource.backend_id = "alloc-01"
 
         # Components mirrors what waldur_offering exposes
@@ -246,7 +246,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[{
-            "uuid": uuid.uuid4().hex,
+            "uuid": str(uuid.uuid4()),
             "type": "cpu",
             "usage": "100.0000",
         }])
@@ -261,7 +261,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
 
         proc = self._build_processor()
         waldur_resource = mock.MagicMock()
-        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.uuid = uuid.UUID(self.resource_uuid)
         waldur_resource.backend_id = "alloc-01"
         offering_components = [SimpleNamespace(type_="cpu")]
 
@@ -288,7 +288,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[{
-            "uuid": uuid.uuid4().hex,
+            "uuid": str(uuid.uuid4()),
             "type": "cpu",
             "usage": "100.0000",
         }])
@@ -298,7 +298,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
 
         proc = self._build_processor()
         waldur_resource = mock.MagicMock()
-        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.uuid = uuid.UUID(self.resource_uuid)
         waldur_resource.backend_id = "alloc-01"
         offering_components = [SimpleNamespace(type_="cpu")]
 
@@ -322,7 +322,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[{
-            "uuid": uuid.uuid4().hex,
+            "uuid": str(uuid.uuid4()),
             "type": "cpu",
             "usage": "100.0000",
         }])
@@ -335,7 +335,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
 
         proc = self._build_processor()
         waldur_resource = mock.MagicMock()
-        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.uuid = uuid.UUID(self.resource_uuid)
         waldur_resource.backend_id = "alloc-01"
         offering_components = [SimpleNamespace(type_="cpu")]
 
@@ -368,7 +368,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
 
         proc = self._build_processor()
         waldur_resource = mock.MagicMock()
-        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.uuid = uuid.UUID(self.resource_uuid)
         waldur_resource.backend_id = "alloc-01"
 
         proc._submit_total_usage_for_resource(
@@ -393,7 +393,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[{
-            "uuid": uuid.uuid4().hex,
+            "uuid": str(uuid.uuid4()),
             "type": "cpu",
             "usage": "100.0000",
         }])
@@ -406,7 +406,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
 
         proc = self._build_processor()
         waldur_resource = mock.MagicMock()
-        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.uuid = uuid.UUID(self.resource_uuid)
         waldur_resource.backend_id = "alloc-01"
         offering_components = [SimpleNamespace(type_="cpu")]
 
@@ -433,7 +433,7 @@ class TestSubmitTotalUsagePartialAnomaly(unittest.TestCase):
     BASE_URL = "https://waldur.example.com"
 
     def setUp(self) -> None:
-        self.resource_uuid = "10a0f810be1c43bbb651e8cbdbb90198"
+        self.resource_uuid = "10a0f810-be1c-43bb-b651-e8cbdbb90198"
         self.waldur_resource = {
             "uuid": self.resource_uuid,
             "name": "alloc-01",
@@ -445,7 +445,7 @@ class TestSubmitTotalUsagePartialAnomaly(unittest.TestCase):
                 {"type": "cpu"},
                 {"type": "mem"},
             ],
-            "customer_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
         }
         self.client = AuthenticatedClient(
             base_url=self.BASE_URL, token=OFFERING.api_token, headers={}
@@ -494,7 +494,7 @@ class TestSubmitTotalUsagePartialAnomaly(unittest.TestCase):
 
     def _resource_and_components(self):
         waldur_resource = mock.MagicMock()
-        waldur_resource.uuid.hex = self.resource_uuid
+        waldur_resource.uuid = uuid.UUID(self.resource_uuid)
         waldur_resource.backend_id = "alloc-01"
         offering_components = [SimpleNamespace(type_="cpu"), SimpleNamespace(type_="mem")]
         return waldur_resource, offering_components
@@ -506,8 +506,8 @@ class TestSubmitTotalUsagePartialAnomaly(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[
-            {"uuid": uuid.uuid4().hex, "type": "cpu", "usage": "15.0000"},
-            {"uuid": uuid.uuid4().hex, "type": "mem", "usage": "20.0000"},
+            {"uuid": str(uuid.uuid4()), "type": "cpu", "usage": "15.0000"},
+            {"uuid": str(uuid.uuid4()), "type": "mem", "usage": "20.0000"},
         ])
         set_usage_route = respx.post(
             f"{self.BASE_URL}/api/marketplace-component-usages/set_usage/"
@@ -535,8 +535,8 @@ class TestSubmitTotalUsagePartialAnomaly(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[
-            {"uuid": uuid.uuid4().hex, "type": "cpu", "usage": "15.0000"},
-            {"uuid": uuid.uuid4().hex, "type": "mem", "usage": "40.0000"},
+            {"uuid": str(uuid.uuid4()), "type": "cpu", "usage": "15.0000"},
+            {"uuid": str(uuid.uuid4()), "type": "mem", "usage": "40.0000"},
         ])
         set_usage_route = respx.post(
             f"{self.BASE_URL}/api/marketplace-component-usages/set_usage/"
@@ -563,8 +563,8 @@ class TestSubmitTotalUsagePartialAnomaly(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[
-            {"uuid": uuid.uuid4().hex, "type": "cpu", "usage": "214.77"},
-            {"uuid": uuid.uuid4().hex, "type": "mem", "usage": "3546.83"},
+            {"uuid": str(uuid.uuid4()), "type": "cpu", "usage": "214.77"},
+            {"uuid": str(uuid.uuid4()), "type": "mem", "usage": "3546.83"},
         ])
         set_usage_route = respx.post(
             f"{self.BASE_URL}/api/marketplace-component-usages/set_usage/"
@@ -590,8 +590,8 @@ class TestSubmitTotalUsagePartialAnomaly(unittest.TestCase):
         respx.get(
             f"{self.BASE_URL}/api/marketplace-component-usages/"
         ).respond(200, json=[
-            {"uuid": uuid.uuid4().hex, "type": "cpu", "usage": "15.0000"},
-            {"uuid": uuid.uuid4().hex, "type": "mem", "usage": "20.0000"},
+            {"uuid": str(uuid.uuid4()), "type": "cpu", "usage": "15.0000"},
+            {"uuid": str(uuid.uuid4()), "type": "mem", "usage": "20.0000"},
         ])
         set_usage_route = respx.post(
             f"{self.BASE_URL}/api/marketplace-component-usages/set_usage/"

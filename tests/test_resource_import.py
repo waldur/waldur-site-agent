@@ -31,7 +31,7 @@ class BackendResourceRequestTest(TestCase):
         self.project_slug = "test-project"
         self.offering = structures.Offering(
             name="test-offering",
-            waldur_offering_uuid=uuid.uuid4().hex,
+            waldur_offering_uuid=str(uuid.uuid4()),
             backend_type="slurm",
             backend_settings={"project_prefix": self.project_prefix},
             waldur_api_url=f"{self.BASE_URL}/api/",
@@ -42,7 +42,7 @@ class BackendResourceRequestTest(TestCase):
             token="test_token",
         )
         self.project_account = f"{self.project_prefix}{self.project_slug}"
-        self.request_uuid = uuid.uuid4().hex
+        self.request_uuid = str(uuid.uuid4())
         self.backend_resource_request = BackendResourceReq(
             url="",
             uuid=self.request_uuid,
@@ -104,12 +104,12 @@ class BackendResourceRequestTest(TestCase):
                 json=[
                     BackendResource(
                         url="",
-                        uuid=uuid.uuid4().hex,
+                        uuid=str(uuid.uuid4()),
                         backend_id="test-backend-id-00",
                         name="existing-backend-resource",
                         created=datetime.datetime.now(),
                         modified=datetime.datetime.now(),
-                        project=uuid.uuid4().hex,
+                        project=str(uuid.uuid4()),
                         project_name="test-project",
                         project_url="",
                         offering=self.offering.uuid,
@@ -126,12 +126,12 @@ class BackendResourceRequestTest(TestCase):
             201,
             json=BackendResource(
                 url="",
-                uuid=uuid.uuid4().hex,
+                uuid=str(uuid.uuid4()),
                 backend_id="test-backend-id-01",
                 name="existing-backend-resource",
                 created=datetime.datetime.now(),
                 modified=datetime.datetime.now(),
-                project=uuid.uuid4().hex,
+                project=str(uuid.uuid4()),
                 project_name="test-project",
                 project_url="",
                 offering=self.offering.uuid,

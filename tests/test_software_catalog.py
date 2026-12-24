@@ -40,7 +40,7 @@ CLUSTER_LINK_UUID = str(uuid.uuid4())
 EESSI_UUID = str(uuid.uuid4())
 EESSI_LINK_UUID = str(uuid.uuid4())
 STAFF_TOKEN = "staff-token"  # noqa: S105
-CUSTOMER_UUID = uuid.uuid4().hex
+CUSTOMER_UUID = str(uuid.uuid4())
 
 SETTINGS = SoftwareCatalogSettings(name="Cluster A software")
 
@@ -637,7 +637,7 @@ class TestReportCycle(unittest.TestCase):
     def setUp(self):
         software_catalog._last_collection.clear()
         respx.start()
-        self.resource_uuid = uuid.uuid4().hex
+        self.resource_uuid = str(uuid.uuid4())
         self.waldur_resource = {
             "uuid": self.resource_uuid,
             "name": "test-alloc-01",
@@ -672,7 +672,7 @@ class TestReportCycle(unittest.TestCase):
             200,
             json={
                 "components": [{"type": "cpu"}],
-                "customer_uuid": uuid.uuid4().hex,
+                "customer_uuid": str(uuid.uuid4()),
                 "software_catalogs": [EESSI_LINK],
             },
         )

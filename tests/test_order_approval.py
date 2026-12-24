@@ -148,7 +148,7 @@ def test_pending_order_rejected(
     # Verify reject was called
     mock_reject.sync_detailed.assert_called_once()
     call_kwargs = mock_reject.sync_detailed.call_args
-    assert call_kwargs.kwargs["uuid"] == mock_order.uuid.hex
+    assert call_kwargs.kwargs["uuid"] == mock_order.uuid
 
 
 @mock.patch(

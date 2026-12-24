@@ -91,7 +91,7 @@ class TestProjectWideConsentUnion:
         consenting_user = _make_project_user("cuid-alice")
 
         def team_side_effect(*_args, **kwargs):
-            if kwargs["uuid"] == resource_o1.uuid.hex:
+            if kwargs["uuid"] == resource_o1.uuid:
                 return [consenting_user]
             return []
 
@@ -117,7 +117,7 @@ class TestProjectWideConsentUnion:
         consenting_user = _make_project_user("cuid-alice")
 
         def team_side_effect(*_args, **kwargs):
-            if kwargs["uuid"] == resource_o1.uuid.hex:
+            if kwargs["uuid"] == resource_o1.uuid:
                 return [consenting_user]
             return []
 
@@ -161,7 +161,7 @@ class TestProjectWideConsentUnion:
         consenting_user = _make_project_user("cuid-alice")
 
         def team_side_effect(*_args, **kwargs):
-            if kwargs["uuid"] == resource_o1.uuid.hex:
+            if kwargs["uuid"] == resource_o1.uuid:
                 return [consenting_user]
             return []
 

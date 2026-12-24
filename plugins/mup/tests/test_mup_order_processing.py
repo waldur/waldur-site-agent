@@ -52,11 +52,11 @@ class BaseMUPOrderTest(unittest.TestCase):
 
     def setUp(self) -> None:
         respx.start()
-        self.resource_uuid = uuid.uuid4().hex
+        self.resource_uuid = str(uuid.uuid4())
         self.marketplace_resource_uuid = self.resource_uuid
-        self.project_uuid = uuid.uuid4().hex
-        self.order_uuid = uuid.uuid4().hex
-        self.customer_uuid = uuid.uuid4().hex
+        self.project_uuid = str(uuid.uuid4())
+        self.order_uuid = str(uuid.uuid4())
+        self.customer_uuid = str(uuid.uuid4())
 
         self.mock_client = AuthenticatedClient(
             base_url=BASE_URL,
@@ -78,7 +78,7 @@ class BaseMUPOrderTest(unittest.TestCase):
             "components": [],
         }
         self.service_provider = {
-            "uuid": uuid.uuid4().hex,
+            "uuid": str(uuid.uuid4()),
             "customer_uuid": self.customer_uuid,
             "customer_name": "Test Provider",
         }
@@ -179,11 +179,11 @@ class MUPCreationOrderTest(BaseMUPOrderTest):
 
     def setUp(self) -> None:
         super().setUp()
-        self.allocation_uuid = uuid.uuid4().hex
-        self.project_uuid = uuid.uuid4().hex
-        self.customer_uuid = uuid.uuid4().hex
+        self.allocation_uuid = str(uuid.uuid4())
+        self.project_uuid = str(uuid.uuid4())
+        self.customer_uuid = str(uuid.uuid4())
 
-        self.user_uuid = uuid.uuid4().hex
+        self.user_uuid = str(uuid.uuid4())
         self.waldur_offering_user = {
             "username": "test-offering-user-01",
             "user_uuid": self.user_uuid,
@@ -227,7 +227,7 @@ class MUPCreationOrderTest(BaseMUPOrderTest):
             "offering_type": MARKETPLACE_SITE_AGENT_OFFERING_TYPE,
             "offering_plugin_options": {},
             "backend_id": "",
-            "offering": {"uuid": uuid.uuid4().hex, "name": "MUP Offering"},
+            "offering": {"uuid": str(uuid.uuid4()), "name": "MUP Offering"},
         }
         self.grant_number = grant_number
 
@@ -326,7 +326,7 @@ class MUPCreationOrderTest(BaseMUPOrderTest):
         mup_client = self.setup_mup_client_mock(mup_client_class)
 
         self._setup_common_mocks()
-        marketplace_resource_uuid = uuid.uuid4().hex
+        marketplace_resource_uuid = str(uuid.uuid4())
         self._setup_order_mocks(self.order_uuid, marketplace_resource_uuid)
         self._setup_resource_mocks(marketplace_resource_uuid)
         self._setup_offering_users_mock([self.waldur_offering_user])
@@ -366,7 +366,7 @@ class MUPCreationOrderTest(BaseMUPOrderTest):
         ]
 
         self._setup_common_mocks()
-        marketplace_resource_uuid = uuid.uuid4().hex
+        marketplace_resource_uuid = str(uuid.uuid4())
         self._setup_order_mocks(self.order_uuid, marketplace_resource_uuid)
         self._setup_resource_mocks(marketplace_resource_uuid)
         self._setup_offering_users_mock([self.waldur_offering_user])
@@ -395,7 +395,7 @@ class MUPCreationOrderTest(BaseMUPOrderTest):
 
         # Setup all mocks first to get the marketplace_resource_uuid
         self._setup_common_mocks()
-        marketplace_resource_uuid = uuid.uuid4().hex
+        marketplace_resource_uuid = str(uuid.uuid4())
         self._setup_order_mocks(self.order_uuid, str(marketplace_resource_uuid))
         self._setup_resource_mocks(str(marketplace_resource_uuid))
         self._setup_offering_users_mock([self.waldur_offering_user])
@@ -469,7 +469,7 @@ class MUPCreationOrderTest(BaseMUPOrderTest):
         mup_client.create_user_request.side_effect = create_user_side_effect
 
         self._setup_common_mocks()
-        marketplace_resource_uuid = uuid.uuid4().hex
+        marketplace_resource_uuid = str(uuid.uuid4())
         self._setup_order_mocks(self.order_uuid, marketplace_resource_uuid)
         self._setup_resource_mocks(marketplace_resource_uuid)
         self._setup_offering_users_mock([self.waldur_offering_user])
@@ -500,7 +500,7 @@ class MUPCreationOrderTest(BaseMUPOrderTest):
 
         # Setup all mocks
         self._setup_common_mocks()
-        marketplace_resource_uuid = uuid.uuid4().hex
+        marketplace_resource_uuid = str(uuid.uuid4())
         self._setup_order_mocks(self.order_uuid, marketplace_resource_uuid)
         self._setup_resource_mocks(marketplace_resource_uuid)
         self._setup_offering_users_mock([self.waldur_offering_user])
@@ -530,8 +530,8 @@ class MUPTerminationOrderTest(BaseMUPOrderTest):
             "type": "Terminate",
             "resource_name": "test-allocation-01",
             "project_uuid": self.project_uuid,
-            "customer_uuid": uuid.uuid4().hex,
-            "offering_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
+            "offering_uuid": str(uuid.uuid4()),
             "marketplace_resource_uuid": str(self.resource_uuid),
             "project_name": "Test project",
             "customer_name": "Test customer",
@@ -617,8 +617,8 @@ class MUPUpdateOrderTest(BaseMUPOrderTest):
             "name": "test-allocation-01",
             "resource_uuid": str(self.resource_uuid),
             "project_uuid": self.project_uuid,
-            "customer_uuid": uuid.uuid4().hex,
-            "offering_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
+            "offering_uuid": str(uuid.uuid4()),
             "project_name": "Test project",
             "customer_name": "Test customer",
             "limits": {"cpu": 10},

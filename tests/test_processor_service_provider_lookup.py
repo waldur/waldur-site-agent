@@ -27,8 +27,8 @@ def test_invisible_service_provider_raises_configuration_error(mock_get_backend)
     backend = backends.UnknownBackend()
     backend.backend_type = "test"
     mock_get_backend.return_value = (backend, "1.0.0")
-    offering_uuid = uuid.uuid4().hex
-    customer_uuid = uuid.uuid4().hex
+    offering_uuid = str(uuid.uuid4())
+    customer_uuid = str(uuid.uuid4())
     respx.get(f"{BASE_URL}/api/users/me/").respond(
         200, json=user_me_api_response(base_url=BASE_URL)
     )
