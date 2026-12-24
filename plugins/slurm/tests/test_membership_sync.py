@@ -220,7 +220,7 @@ class MembershipSyncTest(unittest.TestCase):
             f"{self.BASE_URL}api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/set_as_erred/"
         ).respond(200, json={})
         respx.post(
-            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/refresh_last_sync/"
+            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid}/refresh_last_sync/"
         ).respond(200, json={})
         respx.get(f"{self.BASE_URL}/api/users/me/").respond(200, json=self.waldur_user)
         respx.get(
@@ -230,12 +230,12 @@ class MembershipSyncTest(unittest.TestCase):
             f"{self.BASE_URL}/api/marketplace-provider-resources/",
         ).respond(200, json=[self.waldur_resource.to_dict()])
         respx.post(
-            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/set_backend_metadata/"
+            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid}/set_backend_metadata/"
         ).respond(200, json={"status": "OK"})
         service_provider = ServiceProvider(uuid=uuid.uuid4())
         respx.get(
             f"{self.BASE_URL}/api/marketplace-service-providers/",
-            params={"customer_uuid": self.waldur_offering.customer_uuid.hex},
+            params={"customer_uuid": str(self.waldur_offering.customer_uuid)},
         ).respond(200, json=[service_provider.to_dict()])
         service_account = ProjectServiceAccount(
             url="",
@@ -292,7 +292,7 @@ class MembershipSyncTest(unittest.TestCase):
         if team_data is None:
             team_data = self.waldur_resource_team
         respx.get(
-            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/team/"
+            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid}/team/"
         ).respond(200, json=team_data)
 
     def _setup_offering_users_mock(self, offering_users_data=None) -> None:
@@ -360,7 +360,7 @@ class MembershipSyncTest(unittest.TestCase):
         self._setup_slurm_mock()
 
         set_backend_metadata_response = respx.post(
-            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/set_backend_metadata/"
+            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid}/set_backend_metadata/"
         ).respond(200, json={"status": "OK"})
 
         processor = OfferingMembershipProcessor(self.offering, self.mock_client)
@@ -428,7 +428,7 @@ class MembershipSyncTest(unittest.TestCase):
         self._setup_slurm_mock()
 
         set_backend_metadata_response = respx.post(
-            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/set_backend_metadata/"
+            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid}/set_backend_metadata/"
         ).respond(200, json={"status": "OK"})
 
         processor = OfferingMembershipProcessor(self.offering, self.mock_client)
@@ -472,7 +472,7 @@ class MembershipSyncTest(unittest.TestCase):
         self._setup_slurm_mock()
 
         set_backend_metadata_response = respx.post(
-            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/set_backend_metadata/"
+            f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid}/set_backend_metadata/"
         ).respond(200, json={"status": "OK"})
 
         processor = OfferingMembershipProcessor(self.offering, self.mock_client)

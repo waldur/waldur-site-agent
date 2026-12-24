@@ -39,8 +39,23 @@ code, record it again as below.
 Most fields of the API client's response models are typed `Unset | T`, because a
 request with `field=` returns only the fields it names. A missing field is
 `UNSET`: it is falsy, `UNSET.hex` raises `AttributeError`, and in an f-string it
-becomes `<waldur_api_client.types.Unset object at ...>` without an error. Check a
-field before using it. Many of the recorded errors are of this kind.
+becomes `<waldur_api_client.types.Unset object at ...>` without an error. Many of
+the recorded errors are of this kind.
+
+Where the agent cannot go on without the field, read it with `present()`. It
+returns the value, or raises `MissingApiFieldError` naming the field when Waldur
+left it out or sent null:
+
+```python
+from waldur_site_agent.common.api_values import present
+
+resource_uuid = present(order.marketplace_resource_uuid, "order.marketplace_resource_uuid")
+```
+
+Where a missing field has a meaning, check for it instead. Either way, make sure
+that the request asks for the field if it names any.
+
+Pass UUIDs to the client as `UUID`, not as `.hex`: Waldur accepts both forms.
 
 ## After fixing recorded errors
 

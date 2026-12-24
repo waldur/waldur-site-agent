@@ -27,7 +27,7 @@ class CourseAccountMessageTest(TestCase):
 
     def setUp(self) -> None:
         respx.start()
-        self.offering_uuid = uuid.uuid4().hex
+        self.offering_uuid = str(uuid.uuid4())
         self.offering = structures.Offering(
             name="test-offering",
             waldur_offering_uuid=self.offering_uuid,
@@ -78,7 +78,7 @@ class CourseAccountMessageTest(TestCase):
             200,
             json=user_me_api_response(base_url=self.BASE_URL),
         )
-        customer_uuid = uuid.uuid4().hex
+        customer_uuid = str(uuid.uuid4())
         respx.get(
             f"{self.BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid}/"
         ).respond(200, json={"customer_uuid": customer_uuid, "components": []})

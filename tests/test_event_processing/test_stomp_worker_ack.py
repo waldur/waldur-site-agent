@@ -195,10 +195,9 @@ class TestResourceStatusReconciliation(unittest.TestCase):
         return processor
 
     @staticmethod
-    def _resource(uuid_hex, state="OK"):
-        resource = mock.Mock(backend_id=f"acc-{uuid_hex}", state=state)
-        resource.name = f"res-{uuid_hex}"
-        resource.uuid.hex = uuid_hex
+    def _resource(uuid, state="OK"):
+        resource = mock.Mock(backend_id=f"acc-{uuid}", state=state, uuid=uuid)
+        resource.name = f"res-{uuid}"
         return resource
 
     @mock.patch("waldur_site_agent.common.processors.touch_heartbeat")

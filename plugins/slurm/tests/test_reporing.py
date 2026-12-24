@@ -45,7 +45,7 @@ class ReportingTest(unittest.TestCase):
     def setUp(self) -> None:
         respx.start()
         self.waldur_resource = {
-            "uuid": "10a0f810be1c43bbb651e8cbdbb90198",
+            "uuid": "10a0f810-be1c-43bb-b651-e8cbdbb90198",
             "name": "test-alloc-01",
             "backend_id": "test-allocation-01",
             "offering_type": MARKETPLACE_SITE_AGENT_OFFERING_TYPE,
@@ -57,10 +57,10 @@ class ReportingTest(unittest.TestCase):
                 {"type": "cpu"},
                 {"type": "mem"},
             ],
-            "customer_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
         }
         self.offering = OFFERING
-        self.plan_period_uuid = uuid.uuid4().hex
+        self.plan_period_uuid = str(uuid.uuid4())
         self.client_patcher = mock.patch("waldur_site_agent.common.utils.get_client")
         self.mock_get_client = self.client_patcher.start()
 

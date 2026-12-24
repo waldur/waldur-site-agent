@@ -60,7 +60,7 @@ class TestReportingPeriodsConfig(unittest.TestCase):
                     "name": "test",
                     "waldur_api_url": "https://example.com/api/",
                     "waldur_api_token": "token",
-                    "waldur_offering_uuid": uuid.uuid4().hex,
+                    "waldur_offering_uuid": str(uuid.uuid4()),
                     "backend_type": "slurm",
                     "backend_components": {},
                 }
@@ -79,7 +79,7 @@ class TestReportingPeriodsConfig(unittest.TestCase):
                     "name": "test",
                     "waldur_api_url": "https://example.com/api/",
                     "waldur_api_token": "token",
-                    "waldur_offering_uuid": uuid.uuid4().hex,
+                    "waldur_offering_uuid": str(uuid.uuid4()),
                     "backend_type": "slurm",
                     "backend_components": {},
                 }
@@ -178,7 +178,7 @@ class TestMultiPeriodProcessorFlow(unittest.TestCase):
 
     def setUp(self) -> None:
         respx.start()
-        self.waldur_resource_uuid = "10a0f810be1c43bbb651e8cbdbb90198"
+        self.waldur_resource_uuid = "10a0f810-be1c-43bb-b651-e8cbdbb90198"
         self.waldur_resource = {
             "uuid": self.waldur_resource_uuid,
             "name": "test-alloc-01",
@@ -190,7 +190,7 @@ class TestMultiPeriodProcessorFlow(unittest.TestCase):
                 {"type": "cpu"},
                 {"type": "mem"},
             ],
-            "customer_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
         }
         self.mock_client = AuthenticatedClient(
             base_url=self.BASE_URL,

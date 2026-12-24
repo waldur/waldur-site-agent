@@ -94,7 +94,7 @@ class ProcessorTimezoneTest(unittest.TestCase):
             "uuid": self.offering_uuid.hex,
             "name": "test",
             "description": "test",
-            "customer_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
         }
         self.mock_client = AuthenticatedClient(
             base_url=BASE_URL,
@@ -180,7 +180,7 @@ class MonthBoundaryCrossingTest(unittest.TestCase):
             "uuid": self.offering_uuid.hex,
             "name": "test",
             "description": "test",
-            "customer_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
             "components": [{"type": "cpu"}, {"type": "mem"}],
         }
         self.waldur_user = user_me_api_response(base_url=BASE_URL)
@@ -227,7 +227,7 @@ class MonthBoundaryCrossingTest(unittest.TestCase):
         ).respond(200, json=[service_provider.to_dict()])
 
         waldur_resource = {
-            "uuid": "10a0f810be1c43bbb651e8cbdbb90198",
+            "uuid": "10a0f810-be1c-43bb-b651-e8cbdbb90198",
             "name": "test-alloc",
             "backend_id": "test-alloc",
             "state": "OK",
@@ -279,7 +279,7 @@ class TimezoneIntegrationTest(unittest.TestCase):
             "uuid": self.offering_uuid.hex,
             "name": "test",
             "description": "test",
-            "customer_uuid": uuid.uuid4().hex,
+            "customer_uuid": str(uuid.uuid4()),
         }
         self.waldur_user = user_me_api_response(base_url=BASE_URL)
 

@@ -69,3 +69,15 @@ class DuplicateResourceError(BackendError):
             resource_id: The ID of the resource that already exists
         """
         super().__init__(f"The resource with ID {resource_id} already exists in the cluster")
+
+
+class MissingApiFieldError(Exception):
+    """A Waldur API response lacks a field the agent cannot work without."""
+
+    def __init__(self, name: str) -> None:
+        """Initialize exception with the name of the field.
+
+        Args:
+            name: The field that is missing, for example ``order.uuid``
+        """
+        super().__init__(f"The Waldur API response has no value for {name}")

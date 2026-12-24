@@ -26,6 +26,7 @@ from enum import Enum
 from http import HTTPStatus
 from time import sleep
 from typing import Any, ClassVar
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -191,6 +192,7 @@ from waldur_site_agent.common import (
     usage_rounding,
     utils,
 )
+from waldur_site_agent.common.api_values import present
 from waldur_site_agent.common.healthz import touch_heartbeat
 from waldur_site_agent.common.structures import AccountType
 
@@ -390,11 +392,13 @@ class OfferingBaseProcessor(abc.ABC):
                 ],
             )
         self.waldur_offering = waldur_offering
-        utils.extend_backend_components(self.offering, self.waldur_offering.components)
+        utils.extend_backend_components(
+            self.offering, present(self.waldur_offering.components, "offering.components")
+        )
 
         if service_provider is None:
             service_providers = marketplace_service_providers_list.sync(
-                customer_uuid=self.waldur_offering.customer_uuid.hex,
+                customer_uuid=present(self.waldur_offering.customer_uuid, "offering.customer_uuid"),
                 client=self.waldur_rest_client,
                 field=[ServiceProviderFieldEnum.UUID],
             )
@@ -412,7 +416,9 @@ class OfferingBaseProcessor(abc.ABC):
             service_provider = service_providers[0]
 
         self.service_provider = service_provider
-        self.resource_backend.service_provider_uuid = self.service_provider.uuid.hex
+        self.resource_backend.service_provider_uuid = present(
+            self.service_provider.uuid, "service_provider.uuid"
+        ).hex
         self.resource_backend.offering_partitions = sorted(
             p.partition_name for p in (self.waldur_offering.partitions or []) if p.partition_name
         )
@@ -696,14 +702,17 @@ class OfferingBaseProcessor(abc.ABC):
         """
         # Determine resource name generation strategy
         use_project_slug = (
-            waldur_resource.offering_plugin_options.additional_properties.get(
-                "account_name_generation_policy"
-            )
+            present(
+                waldur_resource.offering_plugin_options, "resource.offering_plugin_options"
+            ).additional_properties.get("account_name_generation_policy")
             == "project_slug"
         )
 
+        # Without the slug the backend account would be named after a placeholder.
         resource_base_id = (
-            waldur_resource.project_slug if use_project_slug else waldur_resource.slug
+            present(waldur_resource.project_slug, "resource.project_slug")
+            if use_project_slug
+            else present(waldur_resource.slug, "resource.slug")
         )
 
         # Use configurable retries if uniqueness checking is enabled or project_slug naming is used
@@ -885,7 +894,7 @@ class OfferingBaseProcessor(abc.ABC):
         """
         if self.service_provider is None:
             return set()
-        project_uuid = waldur_resource.project_uuid.hex
+        project_uuid = present(waldur_resource.project_uuid, "resource.project_uuid").hex
         accounts: list[ProjectServiceAccount | CourseAccount] = [
             *self._offering_project_service_accounts(),
             *self._offering_course_accounts(),
@@ -917,7 +926,7 @@ class OfferingBaseProcessor(abc.ABC):
 
         try:
             # Offering-scoped accounts cover every project; filter to this one.
-            project_uuid = waldur_resource.project_uuid.hex
+            project_uuid = present(waldur_resource.project_uuid, "resource.project_uuid").hex
             service_accounts = [
                 account
                 for account in self._offering_project_service_accounts()
@@ -961,7 +970,7 @@ class OfferingBaseProcessor(abc.ABC):
 
         try:
             # Offering-scoped accounts cover every project; filter to this one.
-            project_uuid = waldur_resource.project_uuid.hex
+            project_uuid = present(waldur_resource.project_uuid, "resource.project_uuid").hex
             course_accounts = [
                 account
                 for account in self._offering_course_accounts()
@@ -1035,7 +1044,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             return {}
         try:
             keys = marketplace_service_providers_keys_list.sync(
-                service_provider_uuid=self.service_provider.uuid.hex,
+                service_provider_uuid=present(self.service_provider.uuid, "service_provider.uuid"),
                 client=self.waldur_rest_client,
             )
             if not keys:
@@ -1125,7 +1134,9 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                     order = order_info
                 else:
                     # Re-fetch on retries for freshness
-                    order_fetched: OrderDetails | None = self.get_order_info(order_info.uuid.hex)
+                    order_fetched: OrderDetails | None = self.get_order_info(
+                        str(present(order_info.uuid, "order.uuid"))
+                    )
                     if order_fetched is None:
                         logger.error("Failed to get order %s info", order_info.uuid)
                         return
@@ -1155,7 +1166,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         try:
             refreshed = marketplace_orders_retrieve.sync(
                 client=self.waldur_rest_client,
-                uuid=order.uuid.hex,
+                uuid=present(order.uuid, "order.uuid"),
                 field=[OrderDetailsFieldEnum.UUID, OrderDetailsFieldEnum.STATE],
             )
         except Exception as e:
@@ -1165,8 +1176,8 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 order.state,
                 e,
             )
-            return order.state
-        return refreshed.state if refreshed is not None else order.state
+            return order.state or None
+        return (refreshed.state if refreshed is not None else order.state) or None
 
     def process_order(self, order: OrderDetails) -> None:
         """Process a single order through its complete lifecycle.
@@ -1182,6 +1193,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         # this point (evaluation, approval, rejection) keep the order pending;
         # failures after it mark the order erred.
         provisioning_started = False
+        order_uuid = present(order.uuid, "order.uuid")
         try:
             logger.info(
                 "Processing order %s (%s) type %s, state %s",
@@ -1211,7 +1223,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                     logger.info("Rejecting the order: %s", rejection)
                     rejection_response = marketplace_orders_reject_by_provider.sync_detailed(
                         client=self.waldur_rest_client,
-                        uuid=order.uuid.hex,
+                        uuid=order_uuid,
                         body=OrderProviderRejectionRequest(
                             provider_rejection_comment=str(rejection)
                         ),
@@ -1229,7 +1241,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                     logger.info("Approving the order")
                     approval_response = marketplace_orders_approve_by_provider.sync_detailed(
                         client=self.waldur_rest_client,
-                        uuid=order.uuid.hex,
+                        uuid=order_uuid,
                         body=OrderApproveByProviderRequest(),
                     )
                     logger.info(
@@ -1238,7 +1250,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                     )
                     logger.info("Refreshing the order")
                     order = marketplace_orders_retrieve.sync(
-                        client=self.waldur_rest_client, uuid=order.uuid.hex
+                        client=self.waldur_rest_client, uuid=order_uuid
                     )
                     logger.info(
                         "Order state after approval: %s",
@@ -1248,7 +1260,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                     logger.info("Rejecting the order")
                     marketplace_orders_reject_by_provider.sync_detailed(
                         client=self.waldur_rest_client,
-                        uuid=order.uuid.hex,
+                        uuid=order_uuid,
                         body=OrderProviderRejectionRequest(),
                     )
                     return
@@ -1289,7 +1301,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 logger.info("Marking order %s as done", order.uuid)
                 waldur_order_refreshed = marketplace_orders_retrieve.sync(
                     client=self.waldur_rest_client,
-                    uuid=order.uuid.hex,
+                    uuid=order_uuid,
                     field=[
                         OrderDetailsFieldEnum.UUID,
                         OrderDetailsFieldEnum.STATE,
@@ -1302,7 +1314,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 )
                 if waldur_order_refreshed.state == OrderState.EXECUTING:
                     done_response = marketplace_orders_set_state_done.sync_detailed(
-                        client=self.waldur_rest_client, uuid=order.uuid.hex
+                        client=self.waldur_rest_client, uuid=order_uuid
                     )
                     logger.info(
                         "set_state_done response for order %s: %s",
@@ -1369,7 +1381,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 return
             logger.exception(
                 "Error while processing order %s (%s %s), current state %s: %s",
-                order.uuid.hex,
+                order_uuid.hex,
                 order.type_,
                 order.resource_name,
                 order.state,
@@ -1389,7 +1401,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 try:
                     marketplace_orders_set_state_erred.sync_detailed(
                         client=self.waldur_rest_client,
-                        uuid=order.uuid,
+                        uuid=order_uuid,
                         body=order_error_details_request,
                     )
                     logger.info("Order %s set to erred", order.uuid)
@@ -1429,9 +1441,13 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         """
         logger.info("Creating resource %s", waldur_resource.name)
 
+        resource_uuid = present(waldur_resource.uuid, "resource.uuid")
+
         # Enrich user_context with pre-resolved data for backends
         plan_uuid = getattr(waldur_resource, "plan_uuid", None)
-        user_context["plan_quotas"] = self._resolve_plan_limits(plan_uuid, waldur_resource.name)
+        user_context["plan_quotas"] = self._resolve_plan_limits(
+            plan_uuid, waldur_resource.name or ""
+        )
         user_context["ssh_keys"] = self._fetch_service_provider_ssh_keys()
 
         # Use the provided user context for resource creation
@@ -1445,14 +1461,14 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         logger.info("Updating resource metadata in Waldur")
         marketplace_provider_resources_set_backend_id.sync(
             client=self.waldur_rest_client,
-            uuid=waldur_resource.uuid.hex,
+            uuid=resource_uuid,
             body=ResourceBackendIDRequest(backend_id=backend_resource_info.backend_id),
         )
         logger.info("Resource backend id is set to %s", backend_resource_info.backend_id)
 
         if backend_resource_info.limits:
             marketplace_provider_resources_set_limits.sync(
-                uuid=waldur_resource.uuid.hex,
+                uuid=resource_uuid,
                 body=ResourceSetLimitsRequest(
                     limits=ResourceSetLimitsRequestLimits.from_dict(backend_resource_info.limits)
                 ),
@@ -1464,7 +1480,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         if backend_resource_info.backend_metadata:
             try:
                 marketplace_provider_resources_set_backend_metadata.sync(
-                    uuid=waldur_resource.uuid.hex,
+                    uuid=resource_uuid,
                     client=self.waldur_rest_client,
                     body=ResourceBackendMetadataRequest(
                         backend_metadata=ResourceBackendMetadataRequestBackendMetadata.from_dict(
@@ -1480,7 +1496,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         if backend_resource_info.endpoints:
             try:
                 marketplace_provider_resources_set_endpoints.sync(
-                    uuid=waldur_resource.uuid.hex,
+                    uuid=resource_uuid,
                     client=self.waldur_rest_client,
                     body=ResourceEndpointsRequest(
                         endpoints=[
@@ -1530,7 +1546,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         try:
             utils.provision_resource_api_keys(
                 self.waldur_rest_client,
-                waldur_resource.uuid.hex,
+                present(waldur_resource.uuid, "resource.uuid").hex,
                 backend_resource_info.backend_id,
                 self.resource_backend,
                 count=0
@@ -1540,7 +1556,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         except Exception as e:
             logger.warning("Failed to provision the resource API keys: %s", e)
 
-    def _fetch_user_context_for_resource(self, resource_uuid: str) -> dict:
+    def _fetch_user_context_for_resource(self, resource_uuid: UUID) -> dict:
         """Fetch comprehensive user context for resource operations.
 
         Retrieves project team members and offering users, creating mappings
@@ -1655,7 +1671,9 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         # Update offering user usernames (only for users with blank usernames)
         if self._update_offering_users(offering_users):
             # Refresh local user_context cache
-            user_context_new = self._fetch_user_context_for_resource(waldur_resource.uuid.hex)
+            user_context_new = self._fetch_user_context_for_resource(
+                present(waldur_resource.uuid, "resource.uuid")
+            )
             user_context.update(user_context_new)
 
         offering_users = user_context["offering_users"]
@@ -1748,7 +1766,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         try:
             marketplace_orders_set_backend_id.sync(
                 client=self.waldur_rest_client,
-                uuid=order.uuid,
+                uuid=present(order.uuid, "order.uuid"),
                 body=OrderBackendIDRequest(backend_id=failed_id),
             )
         except Exception:
@@ -1763,7 +1781,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         )
         marketplace_orders_set_backend_id.sync(
             client=self.waldur_rest_client,
-            uuid=order.uuid,
+            uuid=present(order.uuid, "order.uuid"),
             body=OrderBackendIDRequest(backend_id=pending_order_id),
         )
         return False
@@ -1785,6 +1803,8 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             logger.error("Error during order processing: Order is None")
             return False
 
+        resource_uuid = present(order.marketplace_resource_uuid, "order.marketplace_resource_uuid")
+
         # Check for pending async order (order.backend_id = target order UUID).
         # Only used by backends that opt in via supports_async_orders flag
         # (e.g., Waldur-to-Waldur federation). External systems may also set
@@ -1794,7 +1814,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         if async_status is not None:
             if async_status:
                 waldur_resource = marketplace_provider_resources_retrieve.sync(
-                    uuid=order.marketplace_resource_uuid.hex,
+                    uuid=resource_uuid,
                     client=self.waldur_rest_client,
                 )
                 self.resource_backend.sync_resource_effective_id(
@@ -1806,7 +1826,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             return async_status
 
         waldur_resource = marketplace_provider_resources_retrieve.sync(
-            uuid=order.marketplace_resource_uuid.hex, client=self.waldur_rest_client
+            uuid=resource_uuid, client=self.waldur_rest_client
         )
 
         # The resource's options hold its release: the ordered one from the
@@ -1871,7 +1891,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             )
 
         # Fetch user context for resource creation
-        user_context = self._fetch_user_context_for_resource(order.marketplace_resource_uuid.hex)
+        user_context = self._fetch_user_context_for_resource(resource_uuid)
 
         if reuse_backend_id:
             # Re-create the resource with the original backend_id (e.g., after
@@ -1883,7 +1903,9 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 waldur_resource.backend_id,
             )
             backend_resource_info = self.resource_backend.create_resource_with_id(
-                waldur_resource, waldur_resource.backend_id, user_context
+                waldur_resource,
+                present(waldur_resource.backend_id, "resource.backend_id"),
+                user_context,
             )
             # create_resource_with_id only registers the resource; unlike
             # _create_resource it does not provision keys. A restored resource has
@@ -1921,11 +1943,12 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
         Raises:
             ObjectNotFoundError: If the target resource is not found
         """
+        resource_uuid = present(order.marketplace_resource_uuid, "order.marketplace_resource_uuid")
         async_status = self._poll_async_target_order(order)
         if async_status is not None:
             if async_status:
                 waldur_resource = marketplace_provider_resources_retrieve.sync(
-                    uuid=order.marketplace_resource_uuid, client=self.waldur_rest_client
+                    uuid=resource_uuid, client=self.waldur_rest_client
                 )
                 self.resource_backend.on_async_order_done(
                     order, waldur_resource, self.waldur_rest_client
@@ -1947,7 +1970,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
 
         if self.resource_backend.handles_update_orders:
             waldur_resource = marketplace_provider_resources_retrieve.sync(
-                uuid=order.marketplace_resource_uuid, client=self.waldur_rest_client
+                uuid=resource_uuid, client=self.waldur_rest_client
             )
             logger.info("Applying update order %s to %s", order.uuid, order.resource_name)
             pending_order_id = self.resource_backend.update_resource(waldur_resource, order)
@@ -1956,13 +1979,12 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             return True
 
         logger.info("Updating limits for %s", order.resource_name)
-        resource_uuid = order.marketplace_resource_uuid
         waldur_resource = marketplace_provider_resources_retrieve.sync(
             uuid=resource_uuid, client=self.waldur_rest_client
         )
         old_limits = waldur_resource.limits.to_dict() if waldur_resource.limits else {}
 
-        waldur_resource_backend_id = waldur_resource.backend_id
+        waldur_resource_backend_id = present(waldur_resource.backend_id, "resource.backend_id")
         new_limits = order.limits.to_dict() if order.limits else {}
 
         if new_options:
@@ -1996,7 +2018,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             # Use the order's plan (the NEW plan), not the resource's
             # current plan which hasn't been updated yet.
             order_plan_uuid = getattr(order, "plan_uuid", None)
-            new_limits = self._resolve_plan_limits(order_plan_uuid, order.resource_name)
+            new_limits = self._resolve_plan_limits(order_plan_uuid, order.resource_name or "")
         if not new_limits:
             logger.warning(
                 "Order %s (resource %s) with type Update does not include "
@@ -2034,8 +2056,9 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
                 old_limits,
                 new_limits,
             )
+            resource_limits = present(waldur_resource.limits, "resource.limits")
             for key, value in new_limits.items():
-                waldur_resource.limits.additional_properties[key] = value
+                resource_limits.additional_properties[key] = value
             self.resource_backend._setup_resource_limits(
                 waldur_resource_backend_id, waldur_resource
             )
@@ -2113,15 +2136,17 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             return async_status
 
         logger.info("Terminating resource %s", order.resource_name)
-        resource_uuid = order.marketplace_resource_uuid
+        resource_uuid = present(order.marketplace_resource_uuid, "order.marketplace_resource_uuid")
         waldur_resource = marketplace_provider_resources_retrieve.sync(
             uuid=resource_uuid, client=self.waldur_rest_client
         )
-        project_slug = order.project_slug
+        # Without the slug the backend only removes the resource, and leaves the
+        # project's own account alone.
+        project = {"project_slug": order.project_slug} if order.project_slug else {}
 
         pending_order_id = self.resource_backend.delete_resource(
             waldur_resource,
-            project_slug=project_slug,
+            **project,
         )
         if pending_order_id and self.resource_backend.supports_async_orders:
             return self._submit_async_target_order(order, pending_order_id)
@@ -2134,17 +2159,19 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
             logger.info(
                 "Running post process order script for %s (%s)",
                 order.resource_name or "N/A",
-                order.uuid.hex,
+                order.uuid,
             )
+            resource_uuid = present(
+                order.marketplace_resource_uuid, "order.marketplace_resource_uuid"
+            )
+
             # Get Waldur resource data
             waldur_resource: WaldurResource = marketplace_provider_resources_retrieve.sync(
-                uuid=order.marketplace_resource_uuid.hex, client=self.waldur_rest_client
+                uuid=resource_uuid, client=self.waldur_rest_client
             )
 
             # Fetch fresh user context for adding users
-            user_context = self._fetch_user_context_for_resource(
-                order.marketplace_resource_uuid.hex
-            )
+            user_context = self._fetch_user_context_for_resource(resource_uuid)
 
             # Add users to the backend resource
             self._add_users_to_resource(waldur_resource, user_context)
@@ -2536,14 +2563,14 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         """
         if not self.resource_backend.requires_source_project:
             return None
-        project_uuid = waldur_resource.project_uuid
+        project_uuid = present(waldur_resource.project_uuid, "resource.project_uuid")
         cache_key = project_uuid.hex
         if cache_key in self._source_project_cache:
             logger.info("Using cached source project for project %s", cache_key)
             return self._source_project_cache[cache_key]
         try:
             projects = marketplace_service_providers_projects_list.sync(
-                self.service_provider.uuid,
+                present(self.service_provider.uuid, "service_provider.uuid"),
                 client=self.waldur_rest_client,
                 query=cache_key,
                 field=[
@@ -2973,7 +3000,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             uuid=self.offering.uuid,
             field=[ProviderOfferingDetailsFieldEnum.PLUGIN_OPTIONS],
         )
-        plugin_options = offering_details.plugin_options
+        plugin_options = present(offering_details.plugin_options, "offering.plugin_options")
 
         # Non-service-provider policies are handled by Mastermind; never block.
         if (
@@ -3131,7 +3158,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
     def _get_waldur_resource_team(
         self, resource: WaldurResource, has_consent: bool | Unset = UNSET
     ) -> list[ProjectUser]:
-        cache_key = resource.project_uuid.hex
+        cache_key = present(resource.project_uuid, "resource.project_uuid").hex
         if cache_key in self._team_cache:
             logger.info("Using cached team for project %s", cache_key)
             return self._team_cache[cache_key]
@@ -3145,12 +3172,14 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             team = self._get_project_wide_consented_team(resource)
         else:
             team = marketplace_provider_resources_team_list.sync(
-                client=self.waldur_rest_client, uuid=resource.uuid.hex, has_consent=has_consent
+                client=self.waldur_rest_client,
+                uuid=present(resource.uuid, "resource.uuid"),
+                has_consent=has_consent,
             )
         self._team_cache[cache_key] = team
         return team
 
-    def _fetch_consented_team(self, resource_uuid: str) -> list[ProjectUser]:
+    def _fetch_consented_team(self, resource_uuid: UUID) -> list[ProjectUser]:
         """Fetch the consent-filtered team for a single resource."""
         return (
             marketplace_provider_resources_team_list.sync(
@@ -3168,7 +3197,8 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         team if the sibling resources cannot be listed (e.g. the agent token cannot see
         offerings owned by another service provider).
         """
-        project_uuid = resource.project_uuid.hex
+        project_uuid = present(resource.project_uuid, "resource.project_uuid")
+        own_uuid = present(resource.uuid, "resource.uuid")
         try:
             project_resources = marketplace_provider_resources_list.sync_all(
                 client=self.waldur_rest_client,
@@ -3182,14 +3212,14 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
                 "single-resource consented team",
                 project_uuid,
             )
-            return self._fetch_consented_team(resource.uuid.hex)
+            return self._fetch_consented_team(own_uuid)
 
         resource_uuids = {
-            project_resource.uuid.hex
+            project_resource.uuid
             for project_resource in project_resources
             if project_resource.uuid
         }
-        resource_uuids.add(resource.uuid.hex)
+        resource_uuids.add(own_uuid)
 
         merged: dict[str, ProjectUser] = {}
         own_member_keys: set[str] = set()
@@ -3200,7 +3230,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             except Exception:
                 logger.exception("Could not fetch consented team for resource %s", resource_uuid)
                 continue
-            is_own_resource = resource_uuid == resource.uuid.hex
+            is_own_resource = resource_uuid == own_uuid
             if is_own_resource:
                 own_team_fetched = True
             for member in team:
@@ -3696,7 +3726,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             return
         try:
             response = marketplace_provider_resources_set_membership_sync_statuses.sync_detailed(
-                waldur_resource.uuid,
+                present(waldur_resource.uuid, "resource.uuid"),
                 client=self.waldur_rest_client,
                 body=MemberSyncStatusReportRequest.from_dict({"statuses": report}),
             )
@@ -3732,7 +3762,9 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         logger.info("Processing sync of all users for resource %s", resource_uuid)
         normalized = resource_uuid.replace("-", "")
         resources = [
-            resource for resource in self._get_waldur_resources() if resource.uuid.hex == normalized
+            resource
+            for resource in self._get_waldur_resources()
+            if resource.uuid and resource.uuid.hex == normalized
         ]
         if not resources:
             logger.warning(
@@ -3777,7 +3809,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             touch_heartbeat()
             try:
                 waldur_resource = marketplace_provider_resources_retrieve.sync(
-                    uuid=listed.uuid.hex, client=self.waldur_rest_client
+                    uuid=present(listed.uuid, "resource.uuid"), client=self.waldur_rest_client
                 )
                 if waldur_resource.state not in self.resource_backend.handled_resource_states:
                     logger.info(
@@ -3802,11 +3834,12 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             waldur_resource.name,
             waldur_resource.backend_id,
         )
+        backend_id = present(waldur_resource.backend_id, "resource.backend_id")
         owner = utils.resource_uuid_kwargs(self.resource_backend, waldur_resource)
         if waldur_resource.paused:
             logger.info("Resource pausing is requested, processing it")
             pausing_done = self.resource_backend.pause_resource(
-                waldur_resource.backend_id, **owner
+                backend_id, **owner
             )
             if pausing_done:
                 logger.info("Pausing is successfully completed")
@@ -3815,7 +3848,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         elif waldur_resource.downscaled:
             logger.info("Resource downscaling is requested, processing it")
             downscaling_done = self.resource_backend.downscale_resource(
-                waldur_resource.backend_id, **owner
+                backend_id, **owner
             )
             if downscaling_done:
                 logger.info("Downscaling is successfully completed")
@@ -3826,14 +3859,14 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
                 "The resource is not downscaled or paused, resetting the QoS to the default one"
             )
             restoring_done = self.resource_backend.restore_resource(
-                waldur_resource.backend_id, **owner
+                backend_id, **owner
             )
             if restoring_done:
                 logger.info("Restoring is successfully completed")
             else:
                 logger.info("Restoring is skipped")
 
-        resource_metadata = self.resource_backend.get_resource_metadata(waldur_resource.backend_id)
+        resource_metadata = self.resource_backend.get_resource_metadata(backend_id)
         if resource_metadata is None:
             # The backend writes the metadata itself and cannot rebuild it from
             # the backend ID; overwriting would erase what it wrote.
@@ -3854,7 +3887,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             )
             return
         marketplace_provider_resources_set_backend_metadata.sync(
-            uuid=waldur_resource.uuid.hex,
+            uuid=present(waldur_resource.uuid, "resource.uuid"),
             client=self.waldur_rest_client,
             body=ResourceBackendMetadataRequest(
                 backend_metadata=ResourceBackendMetadataRequestBackendMetadata.from_dict(
@@ -3881,14 +3914,13 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             logger.info("Resource is restricted for members, skipping user limits setup")
             return
 
-        backend_user_limits = self.resource_backend.get_resource_user_limits(
-            waldur_resource.backend_id
-        )
+        backend_id = present(waldur_resource.backend_id, "resource.backend_id")
+        backend_user_limits = self.resource_backend.get_resource_user_limits(backend_id)
 
         # Fetch all user limits for the resource in a single API call
         all_user_limits = component_user_usage_limits_list.sync_all(
             client=self.waldur_rest_client,
-            resource_uuid=waldur_resource.uuid.hex,
+            resource_uuid=present(waldur_resource.uuid, "resource.uuid"),
         )
 
         # Group limits by username (the API model uses `user` for the username string)
@@ -3898,7 +3930,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             if limit_username not in limits_by_username:
                 limits_by_username[limit_username] = {}
             limits_by_username[limit_username][user_limit.component_type] = int(
-                float(user_limit.limit)
+                float(present(user_limit.limit, "user_limit.limit"))
             )
 
         for username in usernames:
@@ -3912,7 +3944,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
                     logger.info("Unsetting the existing limits %s", existing_user_limits)
                     user_component_limits = {}
                 self.resource_backend.set_resource_user_limits(
-                    waldur_resource.backend_id, username, user_component_limits
+                    backend_id, username, user_component_limits
                 )
             except Exception as exc:
                 logger.error(
@@ -4051,7 +4083,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
                 waldur_resource.backend_id,
             )
             marketplace_provider_resources_refresh_last_sync.sync_detailed(
-                uuid=waldur_resource.uuid.hex,
+                uuid=present(waldur_resource.uuid, "resource.uuid"),
                 client=self.waldur_rest_client,
             )
         # Every backend step ran (a backend failure would have raised), so a
@@ -4064,7 +4096,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
                 waldur_resource.backend_id,
             )
             marketplace_provider_resources_set_as_ok.sync_detailed(
-                uuid=waldur_resource.uuid.hex,
+                uuid=present(waldur_resource.uuid, "resource.uuid"),
                 client=self.waldur_rest_client,
             )
 
@@ -4484,7 +4516,9 @@ class OfferingReportProcessor(OfferingBaseProcessor):
                 component_type,
                 "sum" if summed else "largest",
             )
-        existing_usage = _month_figure([float(u.usage) for u in component_usages], summed)
+        existing_usage = _month_figure(
+            [float(present(u.usage, "component_usage.usage")) for u in component_usages], summed
+        )
         if current_usage < existing_usage:
             logger.error(
                 "Usage anomaly detected for component %s: "
@@ -4573,7 +4607,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         }
 
         logger.info("Setting usages for %s: %s", waldur_resource.backend_id, total_usage)
-        resource_uuid = waldur_resource.uuid.hex
+        resource_uuid = present(waldur_resource.uuid, "resource.uuid")
 
         component_types: list[str] = [
             component.type_ for component in waldur_components if component.type_
@@ -4629,7 +4663,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
 
         current_usage_by_type: dict[str, float] = {}
         for u in existing_usages:
-            if isinstance(u.type_, type(UNSET)) or isinstance(u.usage, type(UNSET)):
+            if isinstance(u.type_, Unset) or isinstance(u.usage, Unset):
                 continue
             try:
                 current_usage_by_type[u.type_] = float(u.usage)
@@ -4792,7 +4826,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         for u in existing_usages:
             # SDK declares type_ and usage as Union[Unset, ...]; skip records
             # missing either field rather than treating them as a match.
-            if isinstance(u.type_, type(UNSET)) or isinstance(u.usage, type(UNSET)):
+            if isinstance(u.type_, Unset) or isinstance(u.usage, Unset):
                 continue
             try:
                 # One row per plan after a switch; see _month_figure.
@@ -4840,7 +4874,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
 
         existing_by_type: dict[str, float] = {}
         for u in existing_usages:
-            if isinstance(u.type_, type(UNSET)) or isinstance(u.usage, type(UNSET)):
+            if isinstance(u.type_, Unset) or isinstance(u.usage, Unset):
                 continue
             try:
                 # One row per plan after a switch; see _month_figure.
@@ -4916,7 +4950,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
                 component_type,
             )
             marketplace_component_usages_set_user_usages.sync_detailed(
-                uuid=component_usage.uuid,
+                uuid=present(component_usage.uuid, "component_usage.uuid"),
                 client=self.waldur_rest_client,
                 body=ComponentUserUsageBulkCreateRequest(usages=items),
             )
@@ -4927,7 +4961,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         waldur_offering: ProviderOfferingDetails,
     ) -> None:
         """Processes usage report for the resource across configured billing periods."""
-        resource_backend_id = waldur_resource.backend_id
+        resource_backend_id = present(waldur_resource.backend_id, "resource.backend_id")
         logger.info("Pulling resource %s (%s)", waldur_resource.name, resource_backend_id)
 
         # Record the month BEFORE pulling resource data so we can detect
@@ -4939,13 +4973,15 @@ class OfferingReportProcessor(OfferingBaseProcessor):
             logger.warning("The resource %s is missing in backend", resource_backend_id)
             return
 
+        resource_uuid = present(waldur_resource.uuid, "resource.uuid")
+
         # Invalidate cache of Waldur resource
         logger.info(
             "Fetching Waldur resource data for %s (%s)", waldur_resource.name, resource_backend_id
         )
         waldur_resource_info: WaldurResource = marketplace_provider_resources_retrieve.sync(
             client=self.waldur_rest_client,
-            uuid=waldur_resource.uuid.hex,
+            uuid=resource_uuid,
             field=[
                 ResourceFieldEnum.UUID,
                 ResourceFieldEnum.NAME,
@@ -5017,7 +5053,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
                     )
                     # The same write would be refused on every pass; a backend that
                     # accrues levels skips that month from now on.
-                    _settle_past_period(waldur_resource.uuid.hex, year, month)
+                    _settle_past_period(resource_uuid.hex, year, month)
                 else:
                     logger.warning(
                         "Past period %04d-%02d rejected (HTTP 400) for resource %s: %s",
@@ -5066,7 +5102,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
             return
         if getattr(backend, "supports_resource_api_key_usage", False) is not True:
             return
-        if not spending_limits.accepts_daily_usage(waldur_offering.components):
+        if not spending_limits.accepts_daily_usage(waldur_offering.components or None):
             return
         plugin_options = getattr(self.waldur_offering, "plugin_options", None)
         if spending_limits.generated_field(plugin_options, "api_key_limits") is False:
@@ -5106,8 +5142,8 @@ class OfferingReportProcessor(OfferingBaseProcessor):
             resource_api_keys.report_api_key_usages(
                 self.waldur_rest_client,
                 self.resource_backend,
-                waldur_resource.uuid.hex,
-                waldur_resource.backend_id,
+                present(waldur_resource.uuid, "resource.uuid").hex,
+                present(waldur_resource.backend_id, "resource.backend_id"),
                 component_types,
                 final_report_days=getattr(
                     self, "api_key_final_report_days", resource_api_keys.FINAL_REPORT_DAYS
@@ -5132,7 +5168,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         """
         if getattr(self.resource_backend, "supports_daily_usage", False) is not True:
             return None
-        if not spending_limits.accepts_daily_usage(waldur_offering.components):
+        if not spending_limits.accepts_daily_usage(waldur_offering.components or None):
             return None
         report = self.resource_backend.get_daily_usage_report_for_period(
             [resource_backend_id], year, month
@@ -5167,7 +5203,8 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         measured = (backend_resource_info.usage or {}).get("TOTAL_ACCOUNT_USAGE") or {}
         levels = {c: measured[c] for c in accrued if measured.get(c) is not None}
         outcome = _Accrued(totals={c: v for c, v in total_usage.items() if c not in accrued})
-        period_key = (waldur_resource_info.uuid.hex, year, month)
+        resource_uuid = present(waldur_resource_info.uuid, "resource.uuid")
+        period_key = (resource_uuid.hex, year, month)
         if not is_current and period_key in _SETTLED_PAST_PERIODS:
             # Closed already, or refused by Waldur: nothing to read or write again.
             outcome.omitted = set(accrued)
@@ -5182,7 +5219,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         # Read with every field the submission needs too, so it need not read again.
         outcome.rows = marketplace_component_usages_list.sync_all(
             client=self.waldur_rest_client,
-            resource_uuid=waldur_resource_info.uuid.hex,
+            resource_uuid=resource_uuid,
             billing_period=period_start.date(),
             field=[
                 ComponentUsageFieldEnum.UUID,
@@ -5220,7 +5257,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
             if is_current and component not in levels:
                 continue
             rows = rows_by_type.get(component, [])
-            amounts = [float(row.usage) for row in rows if not isinstance(row.usage, type(UNSET))]
+            amounts = [float(row.usage) for row in rows if not isinstance(row.usage, Unset)]
             stored = sum(amounts) if amounts else None
             checkpoint = usage_accrual.latest_checkpoint([row.description for row in rows])
             opening_level: float | None = None
@@ -5331,7 +5368,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         try:
             rows = marketplace_component_usages_list.sync_all(
                 client=self.waldur_rest_client,
-                resource_uuid=waldur_resource_info.uuid.hex,
+                resource_uuid=present(waldur_resource_info.uuid, "resource.uuid"),
                 billing_period=previous,
                 field=[ComponentUsageFieldEnum.TYPE, ComponentUsageFieldEnum.DESCRIPTION],
             )
@@ -5443,7 +5480,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         skipped_components = self._submit_total_usage_for_resource(
             waldur_resource_info,
             total_usage,
-            waldur_offering.components,
+            present(waldur_offering.components, "offering.components"),
             report_date=report_date,
             billing_period_start=billing_period_start,
             daily_usage=self._daily_usage(resource_backend_id, waldur_offering, year, month),
@@ -5464,7 +5501,7 @@ class OfferingReportProcessor(OfferingBaseProcessor):
 
         waldur_component_usages = marketplace_component_usages_list.sync_all(
             client=self.waldur_rest_client,
-            resource_uuid=waldur_resource_info.uuid.hex,
+            resource_uuid=present(waldur_resource_info.uuid, "resource.uuid"),
             billing_period=billing_period_start,
             field=[
                 ComponentUsageFieldEnum.UUID,
@@ -5511,10 +5548,10 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
                 local_resource_info.backend_id,
             )
             return
-        waldur_project = waldur_projects[0]
+        project_uuid = present(waldur_projects[0].uuid, "project.uuid")
         existing_backend_resources = backend_resources_list.sync_all(
             backend_id=local_resource_info.backend_id,
-            project_uuid=waldur_project.uuid,
+            project_uuid=project_uuid,
             offering_uuid=self.offering.uuid,
             client=self.waldur_rest_client,
         )
@@ -5524,14 +5561,14 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
                 "Backend resource with id %s already exists in Waldur project %s, "
                 "skipping submission",
                 local_resource_info.backend_id,
-                waldur_project.uuid.hex,
+                project_uuid.hex,
             )
             return
 
         logger.info(
             "Submitting backend resource %s to Waldur project %s",
             local_resource_info.backend_id,
-            waldur_project.uuid.hex,
+            project_uuid.hex,
         )
         limits = self.resource_backend.get_resource_limits(local_resource_info.backend_id)
         backend_metadata = {
@@ -5539,7 +5576,7 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
         }
         payload = BackendResourceRequest(
             name=local_resource_info.backend_id,
-            project=waldur_project.uuid,
+            project=project_uuid,
             offering=self.offering.uuid,
             backend_id=local_resource_info.backend_id,
             backend_metadata=BackendResourceRequestBackendMetadata.from_dict(backend_metadata),
@@ -5555,7 +5592,7 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
             client=self.waldur_rest_client,
         )
         backend_resource_requests_start_processing.sync(
-            uuid=backend_resource_request.uuid.hex,
+            uuid=backend_resource_request.uuid,
             client=self.waldur_rest_client,
         )
 

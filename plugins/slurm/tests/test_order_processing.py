@@ -109,20 +109,8 @@ def setup_order_respx_mocks(base_url: str, order_uuid: str, waldur_order: dict):
     respx.post(f"{base_url}/api/marketplace-orders/{order_uuid}/set_state_done/").respond(
         200, json={}
     )
-    respx.post(
-        f"{base_url}/api/marketplace-orders/{uuid.UUID(order_uuid)}/set_state_erred/"
-    ).respond(200, json={})
-    respx.get(f"{base_url}/api/marketplace-orders/{uuid.UUID(order_uuid)}/").respond(
-        200, json=order_copy
-    )
-    respx.post(
-        f"{base_url}/api/marketplace-orders/{uuid.UUID(order_uuid)}/approve_by_provider/"
-    ).respond(200, json={})
-    respx.post(
-        f"{base_url}/api/marketplace-orders/{uuid.UUID(order_uuid)}/set_state_done/"
-    ).respond(200, json={})
     return respx.post(
-        f"{base_url}/api/marketplace-orders/{uuid.UUID(order_uuid)}/set_state_erred/"
+        f"{base_url}/api/marketplace-orders/{order_uuid}/set_state_erred/"
     ).respond(200, json={})
 
 
@@ -149,11 +137,11 @@ class CreationOrderTest(unittest.TestCase):
 
     def setUp(self) -> None:
         respx.start()
-        self.allocation_uuid = uuid.uuid4().hex
-        self.project_uuid = uuid.uuid4().hex
-        self.customer_uuid = uuid.uuid4().hex
-        self.order_uuid = uuid.UUID("2c76f6ea-3482-4cb9-a975-ae0235ba4ac7").hex
-        self.resource_uuid = uuid.uuid4().hex
+        self.allocation_uuid = str(uuid.uuid4())
+        self.project_uuid = str(uuid.uuid4())
+        self.customer_uuid = str(uuid.uuid4())
+        self.order_uuid = str(uuid.UUID("2c76f6ea-3482-4cb9-a975-ae0235ba4ac7"))
+        self.resource_uuid = str(uuid.uuid4())
         self.waldur_order = models.OrderDetails(
             uuid=self.order_uuid,
             type_=RequestTypes.CREATE,
@@ -172,7 +160,7 @@ class CreationOrderTest(unittest.TestCase):
             plugin_options=MergedPluginOptions(
                 username_generation_policy=UsernameGenerationPolicyEnum.SERVICE_PROVIDER,
             ),
-            customer_uuid=uuid.uuid4().hex,
+            customer_uuid=str(uuid.uuid4()),
         ).to_dict()
 
         self.waldur_resource = models.Resource(
@@ -416,9 +404,9 @@ class TerminationOrderTest(unittest.TestCase):
     def setUp(self) -> None:
         respx.start()
         self.marketplace_resource_uuid = str(uuid.uuid4())
-        self.resource_uuid = uuid.uuid4().hex
-        self.project_uuid = uuid.uuid4().hex
-        self.order_uuid = uuid.uuid4().hex
+        self.resource_uuid = str(uuid.uuid4())
+        self.project_uuid = str(uuid.uuid4())
+        self.order_uuid = str(uuid.uuid4())
 
         # Create order data
         self.waldur_order = models.OrderDetails(
@@ -464,7 +452,7 @@ class TerminationOrderTest(unittest.TestCase):
             plugin_options=MergedPluginOptions(
                 username_generation_policy=UsernameGenerationPolicyEnum.SERVICE_PROVIDER,
             ),
-            customer_uuid=uuid.uuid4().hex,
+            customer_uuid=str(uuid.uuid4()),
         ).to_dict()
 
         self.client_patcher = mock.patch("waldur_site_agent.common.utils.get_client")
@@ -575,10 +563,10 @@ class RestoreOrderTest(unittest.TestCase):
 
     def setUp(self) -> None:
         respx.start()
-        self.allocation_uuid = uuid.uuid4().hex
-        self.project_uuid = uuid.uuid4().hex
-        self.order_uuid = uuid.UUID("3c76f6ea-3482-4cb9-a975-ae0235ba4ac8").hex
-        self.resource_uuid = uuid.uuid4().hex
+        self.allocation_uuid = str(uuid.uuid4())
+        self.project_uuid = str(uuid.uuid4())
+        self.order_uuid = str(uuid.UUID("3c76f6ea-3482-4cb9-a975-ae0235ba4ac8"))
+        self.resource_uuid = str(uuid.uuid4())
         self.backend_id = "hpc_sample-resource-1"
 
         self.waldur_order = models.OrderDetails(
@@ -598,7 +586,7 @@ class RestoreOrderTest(unittest.TestCase):
             plugin_options=MergedPluginOptions(
                 username_generation_policy=UsernameGenerationPolicyEnum.SERVICE_PROVIDER,
             ),
-            customer_uuid=uuid.uuid4().hex,
+            customer_uuid=str(uuid.uuid4()),
         ).to_dict()
         self.waldur_resource = models.Resource(
             uuid=self.resource_uuid,
@@ -767,9 +755,9 @@ class UpdateOrderTest(unittest.TestCase):
     def setUp(self) -> None:
         respx.start()
         self.marketplace_resource_uuid = str(uuid.uuid4())
-        self.resource_uuid = uuid.uuid4().hex
-        self.project_uuid = uuid.uuid4().hex
-        self.order_uuid = uuid.uuid4().hex
+        self.resource_uuid = str(uuid.uuid4())
+        self.project_uuid = str(uuid.uuid4())
+        self.order_uuid = str(uuid.uuid4())
         self.backend_id = f"hpc_{self.resource_uuid[:5]}_test-allocation-01"[:34]
 
         # Create order data
@@ -829,7 +817,7 @@ class UpdateOrderTest(unittest.TestCase):
             plugin_options=MergedPluginOptions(
                 username_generation_policy=UsernameGenerationPolicyEnum.SERVICE_PROVIDER,
             ),
-            customer_uuid=uuid.uuid4().hex,
+            customer_uuid=str(uuid.uuid4()),
         ).to_dict()
 
         self.client_patcher = mock.patch("waldur_site_agent.common.utils.get_client")
@@ -905,9 +893,9 @@ class DuplicateResourceCreationTest(unittest.TestCase):
 
     def setUp(self) -> None:
         respx.start()
-        self.resource_uuid = uuid.uuid4().hex
-        self.project_uuid = uuid.uuid4().hex
-        self.order_uuid = uuid.UUID("2c76f6ea-3482-4cb9-a975-ae0235ba4ac7").hex
+        self.resource_uuid = str(uuid.uuid4())
+        self.project_uuid = str(uuid.uuid4())
+        self.order_uuid = str(uuid.UUID("2c76f6ea-3482-4cb9-a975-ae0235ba4ac7"))
 
         self.waldur_user = user_me_api_response(base_url=self.BASE_URL, username="test-user")
 
@@ -920,7 +908,7 @@ class DuplicateResourceCreationTest(unittest.TestCase):
             plugin_options=MergedPluginOptions(
                 username_generation_policy=UsernameGenerationPolicyEnum.SERVICE_PROVIDER,
             ),
-            customer_uuid=uuid.uuid4().hex,
+            customer_uuid=str(uuid.uuid4()),
         ).to_dict()
 
         self.team_member = models.ProjectUser(
@@ -965,7 +953,7 @@ class DuplicateResourceCreationTest(unittest.TestCase):
             customer_slug="customer-1",
             customer_name="test-customer",
             resource_type="Slurm",
-            resource_uuid=uuid.uuid4().hex,
+            resource_uuid=str(uuid.uuid4()),
             project_uuid=self.project_uuid,
             slug="sample-resource-1",
             state=ResourceState.CREATING,
