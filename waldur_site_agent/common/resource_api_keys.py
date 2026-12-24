@@ -209,7 +209,7 @@ def list_all_api_keys(
     """Every key Waldur holds for the resource, deleted keys included."""
     return marketplace_resource_api_keys_list.sync_all(
         client=waldur_rest_client,
-        resource_uuid=resource_uuid,  # type: ignore[arg-type]
+        resource_uuid=resource_uuid,  # ty: ignore[invalid-argument-type]
         state=ALL_STATES,
     )
 
@@ -261,7 +261,7 @@ def _read_resource(waldur_rest_client: AuthenticatedClient, command: ApiKeyComma
     """The key's resource, with what a command needs before it touches the backend."""
     try:
         return marketplace_provider_resources_retrieve.sync(
-            uuid=command.resource_uuid,  # type: ignore[arg-type]
+            uuid=command.resource_uuid,  # ty: ignore[invalid-argument-type]
             client=waldur_rest_client,
             field=[
                 ResourceFieldEnum.PAUSED,
@@ -380,7 +380,7 @@ def _set_key_landed(
     """Whether Waldur holds ``client_id`` for the key; None when it cannot be told."""
     try:
         key = marketplace_resource_api_keys_retrieve.sync(
-            uuid=command.api_key_uuid,  # type: ignore[arg-type]
+            uuid=command.api_key_uuid,  # ty: ignore[invalid-argument-type]
             client=waldur_rest_client,
         )
     except Exception:
@@ -539,7 +539,7 @@ def _rotation_settings(
     if command.limits is None and command.allowed_models is None:
         try:
             row = marketplace_resource_api_keys_retrieve.sync(
-                uuid=command.api_key_uuid,  # type: ignore[arg-type]
+                uuid=command.api_key_uuid,  # ty: ignore[invalid-argument-type]
                 client=waldur_rest_client,
             )
         except Exception as exc:
@@ -647,8 +647,8 @@ def _command_from_waldur(
     try:
         rows = marketplace_resource_api_keys_list.sync_all(
             client=waldur_rest_client,
-            offering_uuid=offering_uuid,  # type: ignore[arg-type]
-            resource_uuid=command.resource_uuid,  # type: ignore[arg-type]
+            offering_uuid=offering_uuid,  # ty: ignore[invalid-argument-type]
+            resource_uuid=command.resource_uuid,  # ty: ignore[invalid-argument-type]
             state=ALL_STATES,
         )
     except (httpx.TransportError, errors.UnexpectedStatus) as exc:
@@ -748,7 +748,7 @@ def find_pending_api_key_commands(
         states += [ResourceApiKeyState.CREATING, ResourceApiKeyState.DELETING]
     rows = marketplace_resource_api_keys_list.sync_all(
         client=waldur_rest_client,
-        offering_uuid=offering_uuid,  # type: ignore[arg-type]
+        offering_uuid=offering_uuid,  # ty: ignore[invalid-argument-type]
         state=states,
         modified_before=cutoff if cutoff else UNSET,
     )
@@ -986,7 +986,7 @@ def _sync_key_assignees_now(
                 marketplace_offering_users_list.sync_all(
                     client=waldur_rest_client,
                     offering_uuid=[getattr(resource, "offering_uuid")],  # noqa: B009
-                    user_uuid=user_uuid,  # type: ignore[arg-type]
+                    user_uuid=user_uuid,  # ty: ignore[invalid-argument-type]
                     is_restricted=False,
                 )
             )

@@ -285,7 +285,7 @@ class StompWatchdog:
     ) -> None:
         """Count a handler running past ``handler_stuck_after`` as its queue being down."""
         handler_key = ("handler", key)
-        started = listener.handler_running_since()  # type: ignore[attr-defined]
+        started = listener.handler_running_since()  # ty: ignore[missing-attribute]
         if started is None or now - started < self.handler_stuck_after:
             if down_since.pop(handler_key, None) is not None:
                 logger.info("Handler of queue %s is no longer stuck", queue_name)

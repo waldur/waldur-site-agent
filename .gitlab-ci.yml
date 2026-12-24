@@ -329,38 +329,53 @@ Scan Python dependencies:
   variables:
     LOCKFILE_PATH: "uv.lock"
 
-# Linters run once, on the newest interpreter. Only mypy is interpreter
-# sensitive (ruff's target-version is pinned in pyproject.toml, the rest is
-# YAML/Markdown/whitespace), so the supported floor gets a mypy-only job instead
-# of a second full pre-commit run.
-.Linters base:
+# Linters run once, on the newest interpreter: none of them depends on it (ruff's
+# target-version is pinned in pyproject.toml, the rest is YAML/Markdown/whitespace).
+Run linters:
   extends: .Run linters template
-  image: "registry.hpc.ut.ee/mirror/library/python:$PYTHON_VERSION"
+  image: "registry.hpc.ut.ee/mirror/library/python:3.13"
   needs: []
-  # Keyed per interpreter: the two linter jobs run concurrently and would
-  # otherwise overwrite each other's hook environments.
-  cache:
-    key:
-      prefix: "prek-py$PYTHON_VERSION"
-      files:
-        - .pre-commit-config.yaml
-    paths:
-      - .cache/prek
   before_script:
     - |
       echo 'default_language_version:' >> .pre-commit-config.yaml
-      echo "  python: python$PYTHON_VERSION" >> .pre-commit-config.yaml
+      echo "  python: python3.13" >> .pre-commit-config.yaml
 
-Run linters:
-  extends: .Linters base
-  variables:
-    PYTHON_VERSION: "3.13"
-
-Run mypy (3.10):
-  extends: .Linters base
-  variables:
-    PYTHON_VERSION: "3.10"
-    PREK_RUN_ARGS: mypy
+# Checks against the oldest supported Python, whatever interpreter runs it: see
+# [tool.ty.environment] in pyproject.toml and docs/type-checking.md.
+Run type checks:
+  stage: test
+  interruptible: true
+  needs: []
+  retry: *uv_flake_retry
+  image: "registry.hpc.ut.ee/mirror/library/python:3.13"
+  before_script:
+    - pip install uv
+    # --locked: ty reads the types of the installed packages, waldur-api-client
+    # above all, so the result depends on their exact versions.
+    - uv sync --all-packages --locked
+  script:
+    # Errors that predate the check are recorded in ty-baseline.json.
+    - uv run --no-sync ty check
+    # A merge request may not record more of them than it started from.
+    - |
+      if [ -n "$CI_MERGE_REQUEST_DIFF_BASE_SHA" ]; then
+        git fetch --depth=1 origin "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+        uv run --no-sync python scripts/check_ty_baseline.py --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+      fi
+  rules:
+    - if: '$SKIP_TESTS == "true" || $SKIP_TESTS == "yes"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+(-rc\.\d+)?$/'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - waldur_site_agent/**/*
+        - plugins/**/*
+        - scripts/**/*
+        - pyproject.toml
+        - uv.lock
+        - ty-baseline.json
+        - .gitlab-ci.yml
 
 # E2E integration tests: boot a minimal Waldur stack (PostgreSQL + RabbitMQ +
 # Mastermind API/Worker) via Docker-in-Docker, load the site_agent_e2e demo

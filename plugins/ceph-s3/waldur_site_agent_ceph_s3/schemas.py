@@ -56,13 +56,13 @@ class CephS3ComponentSchema(PluginComponentSchema):
         },
     )
 
-    backend_name: str = Field(
-        default=None,  # type: ignore[assignment]
+    backend_name: str = Field(  # ty: ignore[invalid-assignment]
+        default=None,
         json_schema_extra=unset_by_default,
         description="What the component meters: storage, or a traffic or request counter.",
     )
-    accrual_unit: Literal["day", "hour"] = Field(
-        default=None,  # type: ignore[assignment]
+    accrual_unit: Literal["day", "hour"] = Field(  # ty: ignore[invalid-assignment]
+        default=None,
         json_schema_extra=unset_by_default,
         description="Storage only (rgw_usage): bill GB-days or GB-hours; day when unset.",
     )

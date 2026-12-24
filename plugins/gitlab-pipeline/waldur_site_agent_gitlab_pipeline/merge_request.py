@@ -128,7 +128,7 @@ class GitLabMergeRequestBackend(GitLabBackendBase):
             raise InvalidOrderError(msg)
 
     def _merge_request_text(self, operation: str, context: dict[str, Any]) -> tuple[str, str, str]:
-        spec = self.settings.operations[operation]  # type: ignore[index]
+        spec = self.settings.operations[operation]  # ty: ignore[invalid-argument-type]
         where = f"operations.{operation}"
         title = self._render(spec.title, context, f"{where}.title").strip()
         if not title:
@@ -273,7 +273,7 @@ class GitLabMergeRequestBackend(GitLabBackendBase):
         else:
             self.gitlab.create_commit(branch, message, actions, start_branch=target)
         mr = self.gitlab.create_merge_request(
-            branch, target, title, description, self.settings.operations[operation].labels  # type: ignore[index]
+            branch, target, title, description, self.settings.operations[operation].labels  # ty: ignore[invalid-argument-type]
         )
         logger.info("Opened merge request %s for %s of %s", mr["web_url"], operation, resource_id)
         return _pending_id(operation, mr["iid"]), {}

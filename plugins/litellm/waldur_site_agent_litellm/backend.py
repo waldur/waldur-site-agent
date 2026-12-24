@@ -2881,7 +2881,7 @@ class LiteLLMBackend(backends.BaseBackend):
                     str(key.client_id)
                     for key in marketplace_resource_api_keys_list.sync_all(
                         client=waldur_rest_client,
-                        resource_uuid=resource_uuid,  # type: ignore[arg-type]
+                        resource_uuid=resource_uuid,  # ty: ignore[invalid-argument-type]
                     )
                     if key.client_id and key.state != ResourceApiKeyState.DELETED
                 }
@@ -3579,7 +3579,7 @@ class LiteLLMBackend(backends.BaseBackend):
         return True
 
     @property
-    def issues_initial_passwords(self) -> bool:  # type: ignore[override]
+    def issues_initial_passwords(self) -> bool:  # ty: ignore[incompatible-property-override]
         """Whether the plugin creates chat accounts with a password of their own."""
         return (
             self.openwebui_client is not None

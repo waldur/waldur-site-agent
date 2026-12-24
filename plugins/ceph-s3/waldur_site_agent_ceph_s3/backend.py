@@ -585,14 +585,14 @@ class CephS3Backend(backends.BaseBackend):
             # then live in the tenant's namespace, apart from every other
             # resource's. The account is named after the bare uid, which is unique
             # within the tenant.
-            account = self.client.create_account(name=bare, email=stamp, tenant=tenant)  # type: ignore[attr-defined]
+            account = self.client.create_account(name=bare, email=stamp, tenant=tenant)  # ty: ignore[missing-attribute]
             logger.info("Created RGW account %s for user %s", account["id"], username)
             return str(account["id"])
         except CephS3AccountExistsError:
             pass
 
         try:
-            account = self.client.get_account(name=bare, tenant=tenant)  # type: ignore[attr-defined]
+            account = self.client.get_account(name=bare, tenant=tenant)  # ty: ignore[missing-attribute]
         except CephS3Error as e:
             # Taken, but not by that name: the stamp is already in use elsewhere,
             # or the read failed. Either way it cannot be confirmed as ours.
@@ -774,7 +774,7 @@ class CephS3Backend(backends.BaseBackend):
         RGW will not delete an account holding them either and Admin Ops cannot
         reach them.
         """
-        client: RadosGWClient = self.client  # type: ignore[assignment]
+        client: RadosGWClient = self.client  # ty: ignore[invalid-assignment]
         try:
             info = client.get_user_info(username)
         except CephS3UserNotFoundError:
@@ -845,7 +845,7 @@ class CephS3Backend(backends.BaseBackend):
         Raises:
             CephS3APIError: if IAM refuses; no user has been deleted by then.
         """
-        client: RadosGWClient = self.client  # type: ignore[assignment]
+        client: RadosGWClient = self.client  # ty: ignore[invalid-assignment]
         access_key = "".join(
             secrets.choice(string.ascii_uppercase + string.digits) for _ in range(20)
         )
@@ -1214,7 +1214,7 @@ class CephS3Backend(backends.BaseBackend):
             return
 
         account_id = self._account_id_of(username)
-        client: RadosGWClient = self.client  # type: ignore[assignment]
+        client: RadosGWClient = self.client  # ty: ignore[invalid-assignment]
         client.set_account_quota(account_id, quota_request, "account")
         client.set_account_quota(account_id, quota_request, "bucket")
 
@@ -1332,7 +1332,7 @@ class CephS3Backend(backends.BaseBackend):
             # Get quota information
             account_id = str(user_info.get("account_id") or "")
             if self.rgw_accounts and account_id:
-                account = self.client.get_account(account_id=account_id)  # type: ignore[attr-defined]
+                account = self.client.get_account(account_id=account_id)  # ty: ignore[missing-attribute]
                 quotas = {
                     "account_quota": account.get("quota", {}),
                     "bucket_quota": account.get("bucket_quota", {}),
@@ -1429,7 +1429,7 @@ class CephS3Backend(backends.BaseBackend):
         users = [username]
         account_id = str(info.get("account_id") or "") if self.rgw_accounts else ""
         if account_id:
-            members = self.client.list_account_users(  # type: ignore[attr-defined]
+            members = self.client.list_account_users(  # ty: ignore[missing-attribute]
                 account_id, tenant=split(username)[0]
             )
             users = [uid for uid in members if uid != username] + [username]

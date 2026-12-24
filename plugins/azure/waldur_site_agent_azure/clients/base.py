@@ -93,7 +93,7 @@ def wrap_azure_errors(func: Callable[..., T]) -> Callable[..., T]:
         except AzureError as exc:
             raise _as_client_error(exc) from exc
         if isinstance(result, LROPoller):
-            return _TranslatingPoller(result)  # type: ignore[return-value]
+            return _TranslatingPoller(result)  # ty: ignore[invalid-explicit-return]
         return result
 
     return wrapper

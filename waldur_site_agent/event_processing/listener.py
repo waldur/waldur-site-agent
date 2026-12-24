@@ -423,7 +423,7 @@ class WaldurListener(stomp.ConnectionListener):
             return
         try:
             logger.warning("Registering queue %s again: %s", self.queue, reason)
-            registration = self.on_queue_missing()  # type: ignore[misc]
+            registration = self.on_queue_missing()  # ty: ignore[not-callable]
         except Exception:
             logger.exception("Unable to register queue %s again", self.queue)
         else:

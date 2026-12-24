@@ -110,22 +110,22 @@ class CoreComponentSchema(BaseModel):
     # allowed range or values instead of "does not match any allowed form".
     model_config = ConfigDict(extra="allow")
 
-    unit_factor_reporting: float = Field(
-        default=None,  # type: ignore[assignment]
+    unit_factor_reporting: float = Field(  # ty: ignore[invalid-assignment]
+        default=None,
         json_schema_extra=unset_by_default,
         gt=0,
         allow_inf_nan=False,
         description="Factor that converts measured usage into billed units; "
         "unit_factor when unset.",
     )
-    decimal_places: int = Field(
-        default=None,  # type: ignore[assignment]
+    decimal_places: int = Field(  # ty: ignore[invalid-assignment]
+        default=None,
         json_schema_extra=unset_by_default,
         ge=0,
         description="Decimal places the backend can hold for a limit, after unit_factor.",
     )
-    usage_rounding: Literal["nearest", "up"] = Field(
-        default=None,  # type: ignore[assignment]
+    usage_rounding: Literal["nearest", "up"] = Field(  # ty: ignore[invalid-assignment]
+        default=None,
         json_schema_extra=unset_by_default,
         description="How reported usage is rounded to the two decimals Waldur stores: "
         "'nearest', or 'up' so that any usage bills at least 0.01.",

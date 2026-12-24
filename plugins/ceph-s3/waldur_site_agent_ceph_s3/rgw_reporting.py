@@ -277,11 +277,11 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
         else:
             upto, totals = kept[1], kept[2]
         if settled > upto:
-            totals = _add(totals, self.client.get_usage(owner, upto, settled))  # type: ignore[attr-defined]
+            totals = _add(totals, self.client.get_usage(owner, upto, settled))  # ty: ignore[missing-attribute]
             upto = settled
         self._cluster.settled[owner] = (start, upto, totals)
         if now > upto:
-            return _add(totals, self.client.get_usage(owner, upto, now))  # type: ignore[attr-defined]
+            return _add(totals, self.client.get_usage(owner, upto, now))  # ty: ignore[missing-attribute]
         return dict(totals)
 
     def _finished_month(
@@ -296,7 +296,7 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
         key = (owner, start, end)
         if key in closed:
             return dict(closed[key])
-        totals = self.client.get_usage(owner, start, end)  # type: ignore[attr-defined]
+        totals = self.client.get_usage(owner, start, end)  # ty: ignore[missing-attribute]
         now = self._now()
         if now >= end + SETTLED_AFTER:
             closed[key] = totals
@@ -405,7 +405,7 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
             return
         cluster.log_checked_at = now
         try:
-            written = self.client.usage_log_has_entries(now - _LOG_CHECK_WINDOW, now)  # type: ignore[attr-defined]
+            written = self.client.usage_log_has_entries(now - _LOG_CHECK_WINDOW, now)  # ty: ignore[missing-attribute]
         except Exception as e:
             logger.warning("Could not check whether RGW's usage log is written: %s", e)
             return
@@ -428,7 +428,7 @@ class RgwUsageBackend(BillingPeriodMixin, CephS3Backend):
         key = (start, end)
         if key not in month_log:
             month_log[key] = bool(
-                self.client.usage_log_has_entries(start, end)  # type: ignore[attr-defined]
+                self.client.usage_log_has_entries(start, end)  # ty: ignore[missing-attribute]
             )
             written = month_log[key]
             oldest = self._now() - datetime.timedelta(days=31 * _CLOSED_MONTHS_KEPT)
