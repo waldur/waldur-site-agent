@@ -719,6 +719,8 @@ to user UUIDs on Waldur B. Two settings control this:
   Server-side eduTEAMS OIDC lookup by CUID. Requires OIDC on Waldur B.
 - **`user_field`** — `GET /api/users/?{field}={value}`.
   User list lookup. Field from `user_match_field` (`cuid` falls back to `username`).
+  Emails are compared in full, ignoring case. If several users on Waldur B have the
+  email, the agent logs an error and treats the user as not found.
 
 ### `user_match_field`
 
@@ -804,7 +806,8 @@ If `role_mapping` is empty or not set, all role names pass through unchanged.
 2. The event handler passes `role_name` to `OfferingMembershipProcessor.process_user_role_changed()`
 3. The processor calls `WaldurBackend.add_user()` or `remove_user()` with `role_name=...`
 4. `WaldurBackend._map_role()` translates the role name via `role_mapping`
-5. The mapped role is looked up by name on Waldur B (`roles_list` API) to get its UUID
+5. The project role with exactly that name is looked up on Waldur B (`roles_list` API)
+   to get its UUID
 6. The user is added/removed from the project on Waldur B with the correct role UUID
 
 ### Default Role

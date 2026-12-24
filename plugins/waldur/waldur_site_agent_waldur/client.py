@@ -58,6 +58,10 @@ from waldur_api_client.models.resource_update_limits_request import (
 from waldur_api_client.models.resource_update_limits_request_limits import (
     ResourceUpdateLimitsRequestLimits,
 )
+from waldur_api_client.models.role_details_field_enum import RoleDetailsFieldEnum
+from waldur_api_client.models.role_type import RoleType
+from waldur_api_client.models.user import User
+from waldur_api_client.models.user_field_enum import UserFieldEnum
 from waldur_api_client.models.user_role_create_request import UserRoleCreateRequest
 from waldur_api_client.models.user_role_delete_request import UserRoleDeleteRequest
 from waldur_api_client.types import UNSET, Unset
@@ -121,11 +125,27 @@ class WaldurClient(BaseClient):
         self._project_cache: dict[str, Project | None] = {}
 
     def _get_role_uuid(self, role_name: str = DEFAULT_PROJECT_ROLE_NAME) -> str:
-        """Look up a role UUID by name on Waldur B, with caching."""
+        """Look up a project role UUID by its exact name on Waldur B, with caching."""
         if role_name in self._role_uuid_cache:
             return self._role_uuid_cache[role_name]
 
-        roles = roles_list.sync(client=self._api_client, name=role_name)
+        # The name filter matches substrings, and role names are unique only within
+        # a scope type. Waldur before 8.1.0 ignores the content_type filter.
+        candidates = roles_list.sync_all(
+            client=self._api_client,
+            name=role_name,
+            content_type=RoleType.PROJECT.value,
+            field=[
+                RoleDetailsFieldEnum.UUID,
+                RoleDetailsFieldEnum.NAME,
+                RoleDetailsFieldEnum.CONTENT_TYPE,
+            ],
+        )
+        roles = [
+            role
+            for role in candidates
+            if role.name == role_name and role.content_type == RoleType.PROJECT
+        ]
         if not roles:
             msg = f"Role {role_name} not found on Waldur B"
             raise ValueError(msg)
@@ -767,13 +787,33 @@ class WaldurClient(BaseClient):
             field: Either "email" or "username".
 
         Returns:
-            User UUID on Waldur B, or None if not found.
+            User UUID on Waldur B, or None if not found or if several users
+            share the email.
         """
         from waldur_api_client.api.users import users_list  # noqa: PLC0415
 
         try:
+            users: list[User] | None
             if field == "email":
-                users = users_list.sync(client=self._api_client, email=value)
+                # The email filter matches substrings.
+                candidates = users_list.sync_all(
+                    client=self._api_client,
+                    email=value,
+                    field=[UserFieldEnum.UUID, UserFieldEnum.EMAIL],
+                )
+                users = [
+                    user
+                    for user in candidates
+                    if user.email and user.email.lower() == value.lower()
+                ]
+                if len(users) > 1:
+                    logger.error(
+                        "Not resolving email %s: %d users on Waldur B have it (%s)",
+                        value,
+                        len(users),
+                        ", ".join(str(user.uuid) for user in users),
+                    )
+                    return None
             else:
                 users = users_list.sync(client=self._api_client, username=value)
             if users:
