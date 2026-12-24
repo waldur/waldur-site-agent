@@ -92,7 +92,7 @@ def _grouping_processor(
 waldur_client_mock = mock.Mock()
 slurm_backend_mock = mock.Mock()
 
-OFFERING_UUID = "d629d5e45567425da9cdbdc1af67b32c"
+OFFERING_UUID = "d629d5e4-5567-425d-a9cd-bdc1af67b32c"
 allocation_slurm = BackendResourceInfo(
     backend_id="test-allocation-01",
     users=[],
@@ -217,7 +217,7 @@ class MembershipSyncTest(unittest.TestCase):
     def _setup_common_mocks(self) -> Route:
         """Setup common respx mocks used across all tests."""
         respx.post(
-            f"{self.BASE_URL}api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/set_as_erred/"
+            f"{self.BASE_URL}api/marketplace-provider-resources/{self.waldur_resource.uuid}/set_as_erred/"
         ).respond(200, json={})
         respx.post(
             f"{self.BASE_URL}/api/marketplace-provider-resources/{self.waldur_resource.uuid}/refresh_last_sync/"
@@ -284,7 +284,7 @@ class MembershipSyncTest(unittest.TestCase):
             f"{self.BASE_URL}/api/component-user-usage-limits/",
         ).respond(200, json=[])
         return respx.post(
-            f"https://waldur.example.com/api/marketplace-provider-resources/{self.waldur_resource.uuid.hex}/set_limits/"
+            f"https://waldur.example.com/api/marketplace-provider-resources/{self.waldur_resource.uuid}/set_limits/"
         ).respond(200, json={"status": "ok"})
 
     def _setup_team_mock(self, team_data=None) -> None:

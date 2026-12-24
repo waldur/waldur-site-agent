@@ -825,7 +825,7 @@ def run_periodic_offering_user_reconciliation(
 
             stuck_users = marketplace_offering_users_list.sync_all(
                 client=waldur_rest_client,
-                offering_uuid=[offering.uuid],
+                offering_uuid=[offering.api_uuid],
                 state=[
                     OfferingUserState.REQUESTED,
                     OfferingUserState.CREATING,
@@ -909,7 +909,7 @@ def _run_username_backend_reconciliation(
             # No `field=` filter: the reconciler needs the POSIX attributes.
             offering_users = marketplace_offering_users_list.sync_all(
                 client=waldur_rest_client,
-                offering_uuid=[offering.uuid],
+                offering_uuid=[offering.api_uuid],
                 is_restricted=False,
             )
             if offering_users:
@@ -926,7 +926,7 @@ def _run_username_backend_reconciliation(
         # deletion was requested while the agent was disconnected must still go.
         departed = marketplace_offering_users_list.sync_all(
             client=waldur_rest_client,
-            offering_uuid=[offering.uuid],
+            offering_uuid=[offering.api_uuid],
             state=list(DEPARTED_OFFERING_USER_STATES),
             field=common_utils.RELEASE_OFFERING_USER_FIELDS,
         )
@@ -971,7 +971,7 @@ def run_periodic_order_reconciliation(
 
             stuck_orders = marketplace_orders_list.sync_all(
                 client=waldur_rest_client,
-                offering_uuid=offering.waldur_offering_uuid,
+                offering_uuid=offering.api_uuid,
                 state=[OrderState.PENDING_PROVIDER, OrderState.EXECUTING],
                 modified_before=cutoff,
             )
@@ -1136,7 +1136,7 @@ def send_agent_health_checks(offerings: list[common_structures.Offering], user_a
             # An offering without a resource backend (a username backend such as
             # LDAP on its own) has nothing for the processor to build; the API
             # round-trip is the health signal Waldur records either way.
-            marketplace_orders_list.sync(client=waldur_rest_client, offering_uuid=offering.uuid)
+            marketplace_orders_list.sync(client=waldur_rest_client, offering_uuid=offering.api_uuid)
         except Exception as e:
             logger.error(
                 "Failed to send agent health check for the offering %s: %s", offering.name, e

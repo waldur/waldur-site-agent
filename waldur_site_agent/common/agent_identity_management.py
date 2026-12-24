@@ -106,7 +106,7 @@ class AgentIdentityManager:
             updated_identity = marketplace_site_agent_identities_update.sync(
                 uuid=existing_identity.uuid.hex,
                 body=AgentIdentityRequest(
-                    offering=self.offering.uuid,
+                    offering=self.offering.api_uuid,
                     name=name,
                     last_restarted=last_restarted,
                     dependencies=dependencies,
@@ -120,7 +120,7 @@ class AgentIdentityManager:
             return updated_identity
 
         body = AgentIdentityRequest(
-            offering=self.offering.uuid,
+            offering=self.offering.api_uuid,
             name=name,
             version=WALDUR_SITE_AGENT_VERSION,
             last_restarted=last_restarted,

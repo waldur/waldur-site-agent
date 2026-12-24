@@ -290,7 +290,7 @@ class TestKnownOfferingUsernames:
         kwargs = mock_api.sync_all.call_args.kwargs
         assert "is_restricted" not in kwargs
         assert "state" not in kwargs
-        assert kwargs["offering_uuid"] == [processor.offering.uuid]
+        assert kwargs["offering_uuid"] == [processor.offering.api_uuid]
         assert kwargs["field"] == [OfferingUserFieldEnum.USERNAME]
         assert kwargs["client"] is processor.waldur_rest_client
 

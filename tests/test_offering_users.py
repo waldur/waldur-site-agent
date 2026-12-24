@@ -304,7 +304,7 @@ class TestOfferingUserUpdate(unittest.TestCase):
         # Verify the API call was made to check username generation policy
         marketplace_provider_offerings_retrieve_mock.assert_called_once_with(
             client=self.waldur_client,
-            uuid=self.offering.uuid,
+            uuid=self.offering.api_uuid,
             field=[ProviderOfferingDetailsFieldEnum.PLUGIN_OPTIONS],
         )
 

@@ -113,7 +113,7 @@ class TestReleaseDepartedUsers:
         # The unmanaged name never resolved, so the backend was not asked about it.
         assert backend.released == [[departed]]
         mock_api.sync_all.assert_called_once()
-        assert mock_api.sync_all.call_args.kwargs["offering_uuid"] == [processor.offering.uuid]
+        assert mock_api.sync_all.call_args.kwargs["offering_uuid"] == [processor.offering.api_uuid]
         assert mock_api.sync_all.call_args.kwargs["field"] == utils.RELEASE_OFFERING_USER_FIELDS
 
     @mock.patch("waldur_site_agent.common.processors.marketplace_offering_users_list")

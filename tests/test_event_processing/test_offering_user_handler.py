@@ -20,7 +20,7 @@ from waldur_site_agent.event_processing.handlers import (
 def _make_offering(**overrides):
     defaults = {
         "name": "test-offering",
-        "waldur_offering_uuid": "test-uuid",
+        "waldur_offering_uuid": "11111111-1111-1111-1111-111111111111",
         "waldur_api_url": "https://example.com/api/",
         "waldur_api_token": "token",
         "backend_type": "slurm",
@@ -36,7 +36,7 @@ def _make_message(**overrides):
         "user_uuid": "user-uuid-1",
         "username": "testuser",
         "action": "attribute_update",
-        "offering_uuid": "test-uuid",
+        "offering_uuid": "11111111-1111-1111-1111-111111111111",
         "attributes": {"email": "test@example.com", "full_name": "Test User"},
         "changed_attributes": ["email"],
         "resource_backend_ids": [],

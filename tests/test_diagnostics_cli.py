@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from types import SimpleNamespace
 from unittest import mock
+from uuid import UUID
 
 import httpx
 import pytest
@@ -18,6 +19,7 @@ URL = httpx.URL("https://waldur.example.com/api/users/me/")
 def _configuration() -> SimpleNamespace:
     offering = SimpleNamespace(
         uuid="0" * 32,
+        api_uuid=UUID(int=0),
         name="Test offering",
         api_url="https://waldur.example.com/api/",
     )

@@ -121,7 +121,7 @@ class SingleCycleEchoTest(unittest.TestCase):
 
         respx.post(
             f"{BASE_URL}/api/marketplace-provider-resources/"
-            f"{waldur_resource.uuid.hex}/set_limits/"
+            f"{waldur_resource.uuid}/set_limits/"
         ).mock(side_effect=_capture)
 
         common_utils.sync_waldur_resource_limits(backend, _client(), waldur_resource)
@@ -140,7 +140,7 @@ class SingleCycleEchoTest(unittest.TestCase):
 
         route = respx.post(
             f"{BASE_URL}/api/marketplace-provider-resources/"
-            f"{waldur_resource.uuid.hex}/set_limits/"
+            f"{waldur_resource.uuid}/set_limits/"
         ).respond(200, json={"status": "ok"})
 
         common_utils.sync_waldur_resource_limits(backend, _client(), waldur_resource)
@@ -188,7 +188,7 @@ class MultiCycleInflationTest(unittest.TestCase):
 
         respx.post(
             f"{BASE_URL}/api/marketplace-provider-resources/"
-            f"{waldur_resource.uuid.hex}/set_limits/"
+            f"{waldur_resource.uuid}/set_limits/"
         ).mock(side_effect=_set_limits_endpoint)
 
         waldur_history = [waldur_resource.limits.additional_properties["node"]]

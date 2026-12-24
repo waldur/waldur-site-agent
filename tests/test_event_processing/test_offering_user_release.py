@@ -22,7 +22,7 @@ from waldur_site_agent.event_processing import handlers, utils
 def _make_offering(**overrides) -> structures.Offering:
     defaults = dict(
         name="test-offering",
-        waldur_offering_uuid="test-uuid",
+        waldur_offering_uuid="11111111-1111-1111-1111-111111111111",
         waldur_api_url="https://example.com/api/",
         waldur_api_token="token",
         backend_type="slurm",

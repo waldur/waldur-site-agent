@@ -56,6 +56,9 @@ Where a missing field has a meaning, check for it instead. Either way, make sure
 that the request asks for the field if it names any.
 
 Pass UUIDs to the client as `UUID`, not as `.hex`: Waldur accepts both forms.
+For the offering, that is `offering.api_uuid`. `offering.uuid` is the string from
+the configuration, spelled as it is there; the agent's identity in Waldur is named
+after it, so keep it for names, keys and logs.
 
 ## After fixing recorded errors
 

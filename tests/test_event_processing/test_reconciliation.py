@@ -15,7 +15,7 @@ def _make_offering(**overrides) -> common_structures.Offering:
     """Create a minimal Offering with sensible defaults for reconciliation tests."""
     defaults = dict(
         name="test-offering",
-        waldur_offering_uuid="test-uuid",
+        waldur_offering_uuid="11111111-1111-1111-1111-111111111111",
         waldur_api_url="https://example.com/api/",
         waldur_api_token="token",
         backend_type="slurm",
@@ -116,13 +116,13 @@ class TestRunPeriodicUsernameReconciliation(unittest.TestCase):
         """Each qualifying offering is processed even if one fails."""
         offering_a = _make_offering(
             name="offering-a",
-            waldur_offering_uuid="uuid-a",
+            waldur_offering_uuid="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             username_reconciliation_enabled=True,
             membership_sync_backend="waldur",
         )
         offering_b = _make_offering(
             name="offering-b",
-            waldur_offering_uuid="uuid-b",
+            waldur_offering_uuid="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
             username_reconciliation_enabled=True,
             membership_sync_backend="waldur",
         )
@@ -279,13 +279,13 @@ class TestRunPeriodicOrderReconciliation(unittest.TestCase):
         """Each qualifying offering is processed even if one fails."""
         offering_a = _make_offering(
             name="offering-a",
-            waldur_offering_uuid="uuid-a",
+            waldur_offering_uuid="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             order_processing_backend="slurm",
             stomp_enabled=True,
         )
         offering_b = _make_offering(
             name="offering-b",
-            waldur_offering_uuid="uuid-b",
+            waldur_offering_uuid="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
             order_processing_backend="slurm",
             stomp_enabled=True,
         )
@@ -637,7 +637,7 @@ class TestRunPeriodicApiKeyReconciliation(unittest.TestCase):
         filters = listing.sync_all.call_args.kwargs
         # Only long-stuck keys: a command still in flight must be left alone.
         self.assertIsInstance(filters["modified_before"], datetime.datetime)
-        self.assertEqual(filters["offering_uuid"], "test-uuid")
+        self.assertEqual(filters["offering_uuid"], "11111111-1111-1111-1111-111111111111")
         mock_rotate.assert_called_once_with(
             mock_get_client.return_value,
             str(stuck.uuid),

@@ -95,7 +95,7 @@ def make_target_order_handler(
             # the async creation starts (see _process_create_order in processors.py).
             executing_orders = marketplace_orders_list.sync_all(
                 client=source_client,
-                offering_uuid=UUID(source_offering.uuid),
+                offering_uuid=source_offering.api_uuid,
                 state=[OrderState.EXECUTING],
             )
 
@@ -277,7 +277,7 @@ def make_target_resource_end_date_handler(
             resources = marketplace_provider_resources_list.sync(
                 client=source_client,
                 backend_id=resource_uuid,
-                offering_uuid=[source_offering.uuid],
+                offering_uuid=[source_offering.api_uuid],
             )
 
             if not resources:

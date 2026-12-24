@@ -21,7 +21,9 @@ PROCESSORS = "waldur_site_agent.common.processors"
 
 def _processor(settings: dict, backend: object) -> Any:  # noqa: ANN401
     processor: Any = OfferingOrderProcessor.__new__(OfferingOrderProcessor)
-    processor.offering = SimpleNamespace(backend_settings=settings, uuid="off-uuid")
+    processor.offering = SimpleNamespace(
+        backend_settings=settings, uuid="off-uuid", api_uuid=uuid.uuid4()
+    )
     processor.resource_backend = backend
     processor.waldur_rest_client = mock.sentinel.client
     return processor

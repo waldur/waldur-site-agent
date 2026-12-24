@@ -17,6 +17,7 @@ import zoneinfo
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -412,8 +413,28 @@ class Offering(BaseModel):
 
     @property
     def uuid(self) -> str:
-        """Legacy property for backward compatibility."""
+        """The offering's UUID as the configuration spells it, with or without dashes.
+
+        For names, keys and logs: the agent identity in Waldur is named after it.
+        Requests to Waldur take ``api_uuid``.
+        """
         return self.waldur_offering_uuid
+
+    @property
+    def api_uuid(self) -> UUID:
+        """The offering's UUID as the Waldur API client takes it.
+
+        Raises:
+            ValueError: If waldur_offering_uuid is not a UUID.
+        """
+        try:
+            return UUID(self.waldur_offering_uuid)
+        except ValueError as e:
+            msg = (
+                f"waldur_offering_uuid of offering {self.name} is not a UUID: "
+                f"{self.waldur_offering_uuid!r}"
+            )
+            raise ValueError(msg) from e
 
     @property
     def backend_components_dict(self) -> dict[str, dict[str, Any]]:

@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from waldur_api_client.types import UNSET
 
 from waldur_site_agent.common import structures
 from waldur_site_agent.common.utils import create_homedirs_for_offering_users
@@ -34,14 +35,14 @@ def backend():
     return instance
 
 
-def _run(offerings, backend, supports=True, users_side_effect=None):
+def _run(offerings, backend, supports=True, users_side_effect=None, usernames=("alice",)):
     configuration = MagicMock()
     configuration.waldur_offerings = offerings
 
     sync_all = (
         MagicMock(side_effect=users_side_effect)
         if users_side_effect
-        else MagicMock(return_value=[MagicMock(username="alice")])
+        else MagicMock(return_value=[MagicMock(username=name) for name in usernames])
     )
 
     with (
@@ -163,3 +164,9 @@ class TestHomedirCapabilityContract:
         names = set(self._homedir_backends())
 
         assert not names & {"harbor", "digitalocean", "rancher", "waldur", "okd"}
+
+
+def test_user_without_username_gets_no_homedir(backend):
+    _run([_offering("custom-hpc")], backend, usernames=("alice", None, "", UNSET))
+
+    backend.create_user_homedirs.assert_called_once_with({"alice"}, "0077")
