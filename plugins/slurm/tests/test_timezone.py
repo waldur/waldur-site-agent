@@ -82,7 +82,7 @@ class ProcessorTimezoneTest(unittest.TestCase):
             name="test",
             waldur_api_url=f"{BASE_URL}/api/",
             waldur_api_token="token",
-            waldur_offering_uuid=self.offering_uuid.hex,
+            waldur_offering_uuid=str(self.offering_uuid),
             backend_type="slurm",
             order_processing_backend="slurm",
             membership_sync_backend="slurm",
@@ -109,7 +109,7 @@ class ProcessorTimezoneTest(unittest.TestCase):
         """Test that processor constructor accepts timezone parameter."""
         respx.get("https://waldur.example.com/api/users/me/").respond(200, json=self.waldur_user)
         respx.get(
-            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid.hex}/"
+            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid}/"
         ).respond(200, json=self.waldur_offering_response)
         service_provider = ServiceProvider(uuid=uuid.uuid4())
         respx.get(
@@ -124,7 +124,7 @@ class ProcessorTimezoneTest(unittest.TestCase):
         """Test that processor constructor accepts empty timezone."""
         respx.get("https://waldur.example.com/api/users/me/").respond(200, json=self.waldur_user)
         respx.get(
-            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid.hex}/"
+            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid}/"
         ).respond(200, json=self.waldur_offering_response)
 
         service_provider = ServiceProvider(uuid=uuid.uuid4())
@@ -168,7 +168,7 @@ class MonthBoundaryCrossingTest(unittest.TestCase):
             name="test",
             waldur_api_url=f"{BASE_URL}/api/",
             waldur_api_token="token",
-            waldur_offering_uuid=self.offering_uuid.hex,
+            waldur_offering_uuid=str(self.offering_uuid),
             backend_type="slurm",
             order_processing_backend="slurm",
             membership_sync_backend="slurm",
@@ -218,7 +218,7 @@ class MonthBoundaryCrossingTest(unittest.TestCase):
 
         respx.get("https://waldur.example.com/api/users/me/").respond(200, json=self.waldur_user)
         respx.get(
-            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid.hex}/"
+            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid}/"
         ).respond(200, json=self.waldur_offering_response)
         service_provider = ServiceProvider(uuid=uuid.uuid4())
         respx.get(
@@ -267,7 +267,7 @@ class TimezoneIntegrationTest(unittest.TestCase):
             name="test",
             waldur_api_url=f"{BASE_URL}/api/",
             waldur_api_token="token",
-            waldur_offering_uuid=self.offering_uuid.hex,
+            waldur_offering_uuid=str(self.offering_uuid),
             backend_type="slurm",
             order_processing_backend="slurm",
             membership_sync_backend="slurm",
@@ -297,7 +297,7 @@ class TimezoneIntegrationTest(unittest.TestCase):
         mock_pull_backend_resource.return_value = None
         respx.get("https://waldur.example.com/api/users/me/").respond(200, json=self.waldur_user)
         respx.get(
-            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid.hex}/"
+            f"{BASE_URL}/api/marketplace-provider-offerings/{self.offering_uuid}/"
         ).respond(200, json=self.waldur_offering_response)
         service_provider = ServiceProvider(uuid=uuid.uuid4())
         respx.get(

@@ -184,7 +184,7 @@ def load_historical_usage_for_month(
     # Get all resources for this offering from Waldur
     waldur_resources = marketplace_provider_resources_list.sync_all(
         client=waldur_rest_client,
-        offering_uuid=[offering.uuid],
+        offering_uuid=[offering.api_uuid],
         state=[
             ResourceState.OK,
             ResourceState.ERRED,
@@ -223,7 +223,7 @@ def load_historical_usage_for_month(
     if not skip_user_usage:
         offering_users = marketplace_offering_users_list.sync_all(
             client=waldur_rest_client,
-            offering_uuid=[offering.uuid],
+            offering_uuid=[offering.api_uuid],
             state=[OfferingUserState.OK],
             field=[
                 OfferingUserFieldEnum.USERNAME,

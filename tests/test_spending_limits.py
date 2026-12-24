@@ -281,7 +281,7 @@ class TestApiKeyDailyUsageWarning(unittest.TestCase):
     ) -> None:
         processor = object.__new__(OfferingReportProcessor)
         processor.offering = SimpleNamespace(  # type: ignore[assignment]
-            uuid="offering-uuid", name="LLM"
+            uuid="offering-uuid", api_uuid=uuid.uuid4(), name="LLM"
         )
         processor.waldur_rest_client = mock.sentinel.client
         processor.resource_backend = SimpleNamespace(  # type: ignore[assignment]

@@ -383,7 +383,7 @@ class OfferingBaseProcessor(abc.ABC):
         if waldur_offering is None:
             waldur_offering = marketplace_provider_offerings_retrieve.sync(
                 client=self.waldur_rest_client,
-                uuid=self.offering.uuid,
+                uuid=self.offering.api_uuid,
                 field=[
                     ProviderOfferingDetailsFieldEnum.COMPONENTS,
                     ProviderOfferingDetailsFieldEnum.CUSTOMER_UUID,
@@ -523,7 +523,7 @@ class OfferingBaseProcessor(abc.ABC):
 
         try:
             attr_config = marketplace_provider_offerings_user_attribute_config_retrieve.sync(
-                uuid=self.offering.uuid,
+                uuid=self.offering.api_uuid,
                 client=self.waldur_rest_client,
             )
             exposed_names = attr_config.exposed_fields
@@ -608,7 +608,7 @@ class OfferingBaseProcessor(abc.ABC):
         if self._offering_users_cache is None:
             self._offering_users_cache = marketplace_offering_users_list.sync_all(
                 client=self.waldur_rest_client,
-                offering_uuid=[self.offering.uuid],
+                offering_uuid=[self.offering.api_uuid],
                 is_restricted=False,
                 field=self._build_offering_user_fields(),
             )
@@ -666,7 +666,7 @@ class OfferingBaseProcessor(abc.ABC):
                 backend_id=backend_id, check_all_offerings=check_all_offerings
             )
             response = marketplace_provider_offerings_check_unique_backend_id.sync(
-                uuid=self.offering.uuid,
+                uuid=self.offering.api_uuid,
                 client=self.waldur_rest_client,
                 body=request,
             )
@@ -867,7 +867,7 @@ class OfferingBaseProcessor(abc.ABC):
         if self.offering.uuid not in self._service_accounts_cache:
             self._service_accounts_cache[self.offering.uuid] = (
                 marketplace_provider_offerings_list_project_service_accounts_list.sync_all(
-                    self.offering.uuid,
+                    self.offering.api_uuid,
                     client=self.waldur_rest_client,
                 )
             )
@@ -878,7 +878,7 @@ class OfferingBaseProcessor(abc.ABC):
         if self.offering.uuid not in self._course_accounts_cache:
             self._course_accounts_cache[self.offering.uuid] = (
                 marketplace_provider_offerings_list_course_accounts_list.sync_all(
-                    self.offering.uuid,
+                    self.offering.api_uuid,
                     client=self.waldur_rest_client,
                 )
             )
@@ -1083,7 +1083,7 @@ class OfferingOrderProcessor(OfferingBaseProcessor):
 
         orders = marketplace_orders_list.sync_all(
             client=self.waldur_rest_client,
-            offering_uuid=self.offering.uuid,
+            offering_uuid=self.offering.api_uuid,
             state=[
                 OrderState.PENDING_PROVIDER,
                 OrderState.EXECUTING,
@@ -2195,7 +2195,7 @@ def fetch_offering_resources(
     constructing a processor.
     """
     filters: dict[str, Any] = {
-        "offering_uuid": [offering.uuid],
+        "offering_uuid": [offering.api_uuid],
         "state": resource_backend.handled_resource_states,
         "field": [
             ResourceFieldEnum.UUID,
@@ -2839,7 +2839,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         try:
             offering_users = marketplace_offering_users_list.sync_all(
                 client=self.waldur_rest_client,
-                offering_uuid=[self.offering.uuid],
+                offering_uuid=[self.offering.api_uuid],
                 field=utils.RELEASE_OFFERING_USER_FIELDS,
             )
         except Exception:
@@ -2927,7 +2927,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         try:
             departed = marketplace_offering_users_list.sync_all(
                 client=self.waldur_rest_client,
-                offering_uuid=[self.offering.uuid],
+                offering_uuid=[self.offering.api_uuid],
                 state=list(DEPARTED_OFFERING_USER_STATES),
                 field=utils.RELEASE_OFFERING_USER_FIELDS,
             )
@@ -2997,7 +2997,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         """
         offering_details = marketplace_provider_offerings_retrieve.sync(
             client=self.waldur_rest_client,
-            uuid=self.offering.uuid,
+            uuid=self.offering.api_uuid,
             field=[ProviderOfferingDetailsFieldEnum.PLUGIN_OPTIONS],
         )
         plugin_options = present(offering_details.plugin_options, "offering.plugin_options")
@@ -3147,7 +3147,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
         if self._known_offering_usernames_cache is None:
             offering_users = marketplace_offering_users_list.sync_all(
                 client=self.waldur_rest_client,
-                offering_uuid=[self.offering.uuid],
+                offering_uuid=[self.offering.api_uuid],
                 field=[OfferingUserFieldEnum.USERNAME],
             )
             self._known_offering_usernames_cache = {
@@ -3258,7 +3258,7 @@ class OfferingMembershipProcessor(OfferingBaseProcessor):
             logger.info(
                 "federation.shared_project.retained_via_sibling",
                 project_uuid=project_uuid,
-                offering_uuid=self.offering.uuid,
+                offering_uuid=self.offering.api_uuid,
                 sibling_resource_count=len(resource_uuids) - 1,
                 retained_count=len(retained_via_sibling),
                 retained_users=retained_via_sibling,
@@ -4392,13 +4392,13 @@ class OfferingReportProcessor(OfferingBaseProcessor):
         )
         waldur_offering = marketplace_provider_offerings_retrieve.sync(
             client=self.waldur_rest_client,
-            uuid=self.offering.uuid,
+            uuid=self.offering.api_uuid,
             field=[ProviderOfferingDetailsFieldEnum.COMPONENTS],
         )
         self._warn_without_api_key_daily_usage(waldur_offering)
         waldur_resources = marketplace_provider_resources_list.sync_all(
             client=self.waldur_rest_client,
-            offering_uuid=[self.offering.uuid],
+            offering_uuid=[self.offering.api_uuid],
             state=[
                 ResourceState.OK,
                 ResourceState.ERRED,
@@ -5552,7 +5552,7 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
         existing_backend_resources = backend_resources_list.sync_all(
             backend_id=local_resource_info.backend_id,
             project_uuid=project_uuid,
-            offering_uuid=self.offering.uuid,
+            offering_uuid=self.offering.api_uuid,
             client=self.waldur_rest_client,
         )
 
@@ -5577,7 +5577,7 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
         payload = BackendResourceRequest(
             name=local_resource_info.backend_id,
             project=project_uuid,
-            offering=self.offering.uuid,
+            offering=self.offering.api_uuid,
             backend_id=local_resource_info.backend_id,
             backend_metadata=BackendResourceRequestBackendMetadata.from_dict(backend_metadata),
         )

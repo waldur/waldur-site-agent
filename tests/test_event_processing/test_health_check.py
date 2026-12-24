@@ -1,6 +1,7 @@
 """Agent health checks for offerings with and without a resource backend."""
 
 from unittest import mock
+from uuid import UUID
 
 from waldur_site_agent.common import structures
 from waldur_site_agent.event_processing import utils
@@ -9,7 +10,7 @@ from waldur_site_agent.event_processing import utils
 def _offering(**overrides) -> structures.Offering:
     fields = dict(
         name="ldap-only",
-        waldur_offering_uuid="test-uuid",
+        waldur_offering_uuid="11111111-1111-1111-1111-111111111111",
         waldur_api_url="https://example.com/api/",
         waldur_api_token="token",
         backend_type="ldap",
@@ -28,7 +29,9 @@ def test_an_offering_without_a_resource_backend_reports_without_an_error(get_cli
     ) as logger:
         utils.send_agent_health_checks([_offering()], "agent")
     processor.assert_not_called()
-    orders.sync.assert_called_once_with(client=get_client.return_value, offering_uuid="test-uuid")
+    orders.sync.assert_called_once_with(
+        client=get_client.return_value, offering_uuid=UUID("11111111-1111-1111-1111-111111111111")
+    )
     logger.error.assert_not_called()
 
 

@@ -9,6 +9,7 @@ entry stays a refused collision, on the periodic pass and on a single event.
 
 from types import SimpleNamespace
 from unittest import mock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -91,7 +92,7 @@ def event(backend, offering_user):
 
 def periodic(backend, offering_users):
     """The periodic reconcile of event_process mode: the offering's full listing."""
-    offering = SimpleNamespace(name="HPC", uuid="off-1")
+    offering = SimpleNamespace(name="HPC", uuid="off-1", api_uuid=uuid4())
     with mock.patch(
         "waldur_site_agent.common.utils.get_username_management_backend",
         return_value=(backend, "1.0"),

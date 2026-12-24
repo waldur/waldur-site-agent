@@ -739,7 +739,7 @@ def _process_offering_user_message(
             user_cuid = _resolve_user_cuid(
                 waldur_rest_client,
                 message.get("user_uuid", ""),
-                offering.uuid,
+                offering.api_uuid,
             )
             _add_user_to_resources(
                 offering,
@@ -928,7 +928,7 @@ def _forward_user_attributes_to_backend(
 def _resolve_user_cuid(
     waldur_rest_client: AuthenticatedClient,
     user_uuid: str,
-    offering_uuid: str,
+    offering_uuid: UUID,
 ) -> str | None:
     """Look up the CUID (user_username) for a user from their offering user record.
 
@@ -984,7 +984,7 @@ def _add_user_to_resources(
 
         resources = marketplace_provider_resources_list.sync_all(
             client=waldur_rest_client,
-            offering_uuid=[offering.uuid],
+            offering_uuid=[offering.api_uuid],
             state=[ResourceState.OK, ResourceState.ERRED],
             field=[
                 ResourceFieldEnum.UUID,

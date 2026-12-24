@@ -87,7 +87,7 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture()
 def offering() -> Offering:
     return Offering(
-        waldur_offering_uuid="d629d5e45567425da9cdbdc1af67b32c",
+        waldur_offering_uuid="d629d5e4-5567-425d-a9cd-bdc1af67b32c",
         name="race-condition-test",
         waldur_api_url="https://waldur.example.com/api/",
         waldur_api_token="fake-token",
@@ -168,7 +168,7 @@ def _make_username_set_message(username, resource_backend_ids):
         "user_uuid": uuid.uuid4().hex,
         "username": username,
         "action": "username_set",
-        "offering_uuid": "d629d5e45567425da9cdbdc1af67b32c",
+        "offering_uuid": "d629d5e4-5567-425d-a9cd-bdc1af67b32c",
         "attributes": {},
         "changed_attributes": [],
         "resource_backend_ids": resource_backend_ids,

@@ -6,7 +6,7 @@ from waldur_site_agent.common.structures import Offering
 
 # MUP-specific offering configuration
 MUP_OFFERING = Offering(
-    waldur_offering_uuid="d629d5e45567425da9cdbdc1af67b32c",
+    waldur_offering_uuid="d629d5e4-5567-425d-a9cd-bdc1af67b32c",
     name="mup-test-offering",
     waldur_api_url="http://localhost:8081/api/",
     waldur_api_token="9e1132b9616ebfe943ddf632ca32bbb7e1109a32",

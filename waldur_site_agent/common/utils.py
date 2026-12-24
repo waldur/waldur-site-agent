@@ -122,6 +122,7 @@ from waldur_site_agent.common import (
     static_token_prefix,
     structures,
 )
+from waldur_site_agent.common.api_values import present
 from waldur_site_agent.common.log_shipper import LogShipper
 
 BACKENDS: dict[str, tuple[type[BaseBackend], str, str]] = {
@@ -265,7 +266,7 @@ def get_client(
         base_url=url,
         token=access_token,
         prefix=token_prefix if token_prefix is not None else static_token_prefix(access_token),
-        timeout=timeout,
+        timeout=httpx.Timeout(timeout),
         headers=headers,
         verify_ssl=verify_ssl,
         httpx_args=httpx_args,
@@ -787,9 +788,15 @@ def mark_waldur_resources_as_erred(
                 error_traceback=error_details.get("error_traceback", ""),
             )
             marketplace_provider_resources_set_as_erred.sync_detailed(
-                uuid=resource.uuid.hex, client=waldur_rest_client, body=request_body
+                uuid=present(resource.uuid, "resource.uuid"),
+                client=waldur_rest_client,
+                body=request_body,
             )
-        except (UnexpectedStatus, httpx.TransportError) as e:
+        except (
+            UnexpectedStatus,
+            httpx.TransportError,
+            backend_exceptions.MissingApiFieldError,
+        ) as e:
             # One resource that cannot be marked must not stop the others: the
             # caller is usually walking every resource of the offering.
             logger.exception(
@@ -827,7 +834,7 @@ def load_offering_components() -> None:
 
         load_components_to_waldur(
             waldur_rest_client,
-            offering.uuid,
+            offering.api_uuid,
             offering.name,
             offering.backend_components,
         )
@@ -848,7 +855,7 @@ def extend_backend_components(
     """
     logger.info("Loading Waldur components to the local config")
     remote_components: dict[str, OfferingComponent] = {
-        item.type_: item for item in waldur_offering_components
+        present(item.type_, "component.type"): item for item in waldur_offering_components
     }
     missing_component_types = set(remote_components.keys()) - set(
         offering.backend_components.keys()
@@ -989,7 +996,7 @@ def _log_refused_component_write(
 
 def load_components_to_waldur(
     waldur_rest_client: AuthenticatedClient,
-    offering_uuid: str,
+    offering_uuid: UUID,
     offering_name: str,
     components: dict,
 ) -> None:
@@ -1015,7 +1022,8 @@ def load_components_to_waldur(
         field=[ProviderOfferingDetailsFieldEnum.COMPONENTS],
     )
     waldur_offering_components: dict[str, OfferingComponent] = {
-        component.type_: component for component in waldur_offering.components
+        present(component.type_, "component.type"): component
+        for component in present(waldur_offering.components, "offering.components")
     }
     for component_type, component_info in components.items():
         component_info = component_info.to_dict()
@@ -1039,7 +1047,7 @@ def load_components_to_waldur(
                     component_info["measured_unit"],
                 )
                 component_update_body = UpdateOfferingComponentRequest(
-                    uuid=existing_component.uuid.hex,
+                    uuid=present(existing_component.uuid, "component.uuid"),
                     billing_type=BillingTypeEnum(accounting_type),
                     type_=component_type,
                     name=label,
@@ -1150,12 +1158,11 @@ def diagnostics() -> int:
 
     for offering in configuration.waldur_offerings:
         format_string = "{:<30} = {:<10}"
-        offering_uuid = offering.uuid
         offering_name = offering.name
         offering_api_url = offering.api_url
 
         logger.info(format_string.format("Offering name", offering_name))
-        logger.info(format_string.format("Offering UUID", offering_uuid))
+        logger.info(format_string.format("Offering UUID", offering.uuid))
         logger.info(format_string.format("Waldur API URL", offering_api_url))
         logger.info(format_string.format("SENTRY_DSN", str(configuration.sentry_dsn)))
         logger.info(
@@ -1174,7 +1181,7 @@ def diagnostics() -> int:
             print_current_user(current_user)
             offering_data = marketplace_provider_offerings_retrieve.sync(
                 client=waldur_rest_client,
-                uuid=offering_uuid,
+                uuid=offering.api_uuid,
                 field=[
                     ProviderOfferingDetailsFieldEnum.UUID,
                     ProviderOfferingDetailsFieldEnum.NAME,
@@ -1200,13 +1207,13 @@ def diagnostics() -> int:
                     component.measured_unit,
                     component.limit_amount or "",
                 ]
-                for component in offering_data.components
+                for component in offering_data.components or []
             ]
             for component in components:
                 logger.info(format_string.format(*component))
 
             logger.info("")
-        except (UnexpectedStatus, httpx.TransportError) as err:
+        except (UnexpectedStatus, httpx.TransportError, ValueError) as err:
             logger.error("Unable to fetch offering data: %s", _describe_waldur_error(err))
             issues_found = True
 
@@ -1214,7 +1221,7 @@ def diagnostics() -> int:
         try:
             orders = marketplace_orders_list.sync_all(
                 client=waldur_rest_client,
-                offering_uuid=offering_uuid,
+                offering_uuid=offering.api_uuid,
                 state=[
                     OrderState.PENDING_PROVIDER,
                     OrderState.EXECUTING,
@@ -1231,7 +1238,7 @@ def diagnostics() -> int:
             logger.info(format_string.format(*headers))
             for order in orders:
                 logger.info(format_string.format(order.project_name, order.type_, order.state))
-        except (UnexpectedStatus, httpx.TransportError) as err:
+        except (UnexpectedStatus, httpx.TransportError, ValueError) as err:
             logger.error("Unable to fetch orders: %s", _describe_waldur_error(err))
             issues_found = True
 
@@ -1303,14 +1310,16 @@ def create_homedirs_for_offering_users() -> None:
             )
             offering_users = marketplace_offering_users_list.sync_all(
                 client=waldur_rest_client,
-                offering_uuid=[offering.uuid],
+                offering_uuid=[offering.api_uuid],
                 state=[OfferingUserState.OK],
                 is_restricted=False,
                 field=[OfferingUserFieldEnum.USERNAME],
             )
 
             offering_user_usernames: set[str] = {
-                offering_user.username for offering_user in offering_users
+                offering_user.username
+                for offering_user in offering_users
+                if offering_user.username
             }
             umask = offering.backend_settings.get("default_homedir_umask", "0077")
             offering_backend, _ = get_backend_for_offering(offering, "order_processing_backend")
@@ -1459,7 +1468,7 @@ def claim_offering_user_deletion(
     if state not in DEPARTED_OFFERING_USER_STATES:
         return False
     response = marketplace_offering_users_set_deleting.sync_detailed(
-        uuid=offering_user.uuid, client=waldur_rest_client
+        uuid=present(offering_user.uuid, "offering_user.uuid"), client=waldur_rest_client
     )
     status_code = getattr(response, "status_code", None)
     if isinstance(status_code, int) and status_code >= HTTPStatus.BAD_REQUEST:
@@ -1485,7 +1494,7 @@ def complete_offering_user_deletion(
     """
     _check_transition(
         marketplace_offering_users_set_deleted.sync_detailed(
-            uuid=offering_user.uuid, client=waldur_rest_client
+            uuid=present(offering_user.uuid, "offering_user.uuid"), client=waldur_rest_client
         ),
         "DELETED",
     )
@@ -1504,7 +1513,7 @@ def mark_offering_user_error_deleting(
     try:
         _check_transition(
             marketplace_offering_users_set_error_deleting.sync_detailed(
-                uuid=offering_user.uuid, client=waldur_rest_client
+                uuid=present(offering_user.uuid, "offering_user.uuid"), client=waldur_rest_client
             ),
             "ERROR_DELETING",
         )
@@ -1619,10 +1628,10 @@ def _can_generate_usernames(
     """Check if usernames can be generated by the service provider."""
     offering_details = marketplace_provider_offerings_retrieve.sync(
         client=waldur_rest_client,
-        uuid=offering.uuid,
+        uuid=offering.api_uuid,
         field=[ProviderOfferingDetailsFieldEnum.PLUGIN_OPTIONS],
     )
-    plugin_options = offering_details.plugin_options
+    plugin_options = present(offering_details.plugin_options, "offering.plugin_options")
 
     # The agent only generates usernames under the service_provider policy.
     # Other policies are handled by Waldur Mastermind, so the
@@ -1689,7 +1698,7 @@ def _process_requested_users(
                 user.uuid,
             )
             marketplace_offering_users_begin_creating.sync_detailed(
-                uuid=user.uuid, client=waldur_rest_client
+                uuid=present(user.uuid, "offering_user.uuid"), client=waldur_rest_client
             )
 
             if _update_user_username(user, username_management_backend, waldur_rest_client):
@@ -1737,7 +1746,7 @@ def _process_pending_users(
                     user.uuid,
                 )
                 marketplace_offering_users_begin_creating.sync_detailed(
-                    uuid=user.uuid, client=waldur_rest_client
+                    uuid=present(user.uuid, "offering_user.uuid"), client=waldur_rest_client
                 )
 
             if _update_user_username(user, username_management_backend, waldur_rest_client):
@@ -1793,7 +1802,7 @@ def _update_user_username(
     }:
         logger.info("Setting offering user state to OK via set_validation_complete")
         marketplace_offering_users_set_validation_complete.sync_detailed(
-            uuid=offering_user.uuid, client=waldur_rest_client
+            uuid=present(offering_user.uuid, "offering_user.uuid"), client=waldur_rest_client
         )
 
     # Update local object and set username via API
@@ -1801,7 +1810,9 @@ def _update_user_username(
     offering_user.username = username
     payload = PatchedOfferingUserRequest(username=username)
     marketplace_offering_users_partial_update.sync(
-        uuid=offering_user.uuid, client=waldur_rest_client, body=payload
+        uuid=present(offering_user.uuid, "offering_user.uuid"),
+        client=waldur_rest_client,
+        body=payload,
     )
 
     return True
@@ -1819,7 +1830,7 @@ def _set_error_creating(
             user.uuid,
         )
         marketplace_offering_users_set_error_creating.sync_detailed(
-            uuid=user.uuid, client=waldur_rest_client
+            uuid=present(user.uuid, "offering_user.uuid"), client=waldur_rest_client
         )
     except Exception:
         logger.warning(
@@ -1842,10 +1853,12 @@ def _handle_account_linking_error(
         error,
     )
 
-    comment_url = getattr(error, "comment_url", None) if hasattr(error, "comment_url") else None
-    payload = OfferingUserStateTransitionRequest(comment=str(error), comment_url=comment_url)
+    # Waldur refuses a null comment_url, so without one the field is left out.
+    payload = OfferingUserStateTransitionRequest(
+        comment=str(error), comment_url=error.comment_url or UNSET
+    )
     marketplace_offering_users_set_pending_account_linking.sync_detailed(
-        uuid=user.uuid, client=waldur_rest_client, body=payload
+        uuid=present(user.uuid, "offering_user.uuid"), client=waldur_rest_client, body=payload
     )
 
 
@@ -1862,10 +1875,12 @@ def _handle_validation_error(
         error,
     )
 
-    comment_url = getattr(error, "comment_url", None) if hasattr(error, "comment_url") else None
-    payload = OfferingUserStateTransitionRequest(comment=str(error), comment_url=comment_url)
+    # Waldur refuses a null comment_url, so without one the field is left out.
+    payload = OfferingUserStateTransitionRequest(
+        comment=str(error), comment_url=error.comment_url or UNSET
+    )
     marketplace_offering_users_set_pending_additional_validation.sync_detailed(
-        uuid=user.uuid, client=waldur_rest_client, body=payload
+        uuid=present(user.uuid, "offering_user.uuid"), client=waldur_rest_client, body=payload
     )
 
 
@@ -1886,7 +1901,7 @@ def sync_offering_users() -> None:
         )
         offering_users = marketplace_offering_users_list.sync_all(
             client=waldur_rest_client,
-            offering_uuid=[offering.uuid],
+            offering_uuid=[offering.api_uuid],
             is_restricted=False,
         )
         update_offering_users(offering, waldur_rest_client, offering_users)
@@ -1907,13 +1922,19 @@ def sync_waldur_resource_limits(
         waldur_resource.backend_id,
     )
 
-    backend_limits = resource_backend.get_resource_limits(waldur_resource.backend_id)
+    backend_limits = resource_backend.get_resource_limits(
+        present(waldur_resource.backend_id, "resource.backend_id")
+    )
 
     if not backend_limits:
         logger.warning("No limits found in the backend")
         return
 
-    if waldur_resource.limits.additional_properties == backend_limits:
+    waldur_limits = waldur_resource.limits
+    if (
+        not isinstance(waldur_limits, Unset)
+        and waldur_limits.additional_properties == backend_limits
+    ):
         logger.info("The limits are already in sync (%s), skipping", backend_limits)
         return
 
@@ -1921,7 +1942,7 @@ def sync_waldur_resource_limits(
     logger.info("Changing resource limits from %s to %s", waldur_resource.limits, backend_limits)
 
     marketplace_provider_resources_set_limits.sync(
-        uuid=waldur_resource.uuid.hex,
+        uuid=present(waldur_resource.uuid, "resource.uuid"),
         client=waldur_rest_client,
         body=ResourceSetLimitsRequest(
             limits=ResourceSetLimitsRequestLimits.from_dict(backend_limits),
@@ -1945,7 +1966,7 @@ def sync_resource_limits() -> None:
         )
         resources = marketplace_provider_resources_list.sync_all(
             client=waldur_rest_client,
-            offering_uuid=[offering.uuid],
+            offering_uuid=[offering.api_uuid],
             state=[ResourceState.OK, ResourceState.ERRED],
         )
 
