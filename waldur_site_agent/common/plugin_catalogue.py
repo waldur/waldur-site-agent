@@ -89,7 +89,7 @@ def _schema_entry(schema_class: type | None) -> tuple[dict[str, Any] | None, str
     if schema_class is None:
         return None, None
     try:
-        return schema_class.model_json_schema(), None  # type: ignore[attr-defined]
+        return schema_class.model_json_schema(), None  # ty: ignore[missing-attribute]
     except Exception as e:
         return None, f"{type(e).__name__}: {e}"
 

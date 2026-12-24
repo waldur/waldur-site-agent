@@ -379,9 +379,9 @@ class OfferingAuth(httpx.Auth):
         if token:
             return f"{static_token_prefix(token)} {token}"
         token = fetch_oidc_token(
-            self.offering.oidc_token_url,  # type: ignore[arg-type]
-            self.offering.oidc_client_id,  # type: ignore[arg-type]
-            self.offering.oidc_client_secret,  # type: ignore[arg-type]
+            self.offering.oidc_token_url,  # ty: ignore[invalid-argument-type]
+            self.offering.oidc_client_id,  # ty: ignore[invalid-argument-type]
+            self.offering.oidc_client_secret,  # ty: ignore[invalid-argument-type]
             self.offering.verify_ssl,
             self.proxy,
             timeout=self.timeout,
@@ -431,9 +431,9 @@ def get_client_for_offering(
             offering, proxy, DEFAULT_OIDC_TIMEOUT if timeout is None else timeout
         )
         token = fetch_oidc_token(
-            offering.oidc_token_url,  # type: ignore[arg-type]
-            offering.oidc_client_id,  # type: ignore[arg-type]
-            offering.oidc_client_secret,  # type: ignore[arg-type]
+            offering.oidc_token_url,  # ty: ignore[invalid-argument-type]
+            offering.oidc_client_id,  # ty: ignore[invalid-argument-type]
+            offering.oidc_client_secret,  # ty: ignore[invalid-argument-type]
             offering.verify_ssl,
             proxy,
             timeout=DEFAULT_OIDC_TIMEOUT if timeout is None else timeout,

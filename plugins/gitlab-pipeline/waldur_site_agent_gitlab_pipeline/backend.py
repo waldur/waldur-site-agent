@@ -118,7 +118,7 @@ class GitLabPipelineBackend(GitLabBackendBase):
     def _variables(
         self, operation: str, context: dict[str, Any], key: str | None
     ) -> dict[str, str]:
-        spec = self.settings.operations[operation]  # type: ignore[index]
+        spec = self.settings.operations[operation]  # ty: ignore[invalid-argument-type]
         templates = {**self.settings.common_variables, **spec.variables}
         variables = {
             name: self._render(source, context, f"variables.{name}")
@@ -309,7 +309,7 @@ class GitLabPipelineBackend(GitLabBackendBase):
     def _play_job_names(self, operation: str | None) -> set[str]:
         operations = self.settings.operations
         if operation in operations:
-            return set(operations[operation].play_jobs)  # type: ignore[index]
+            return set(operations[operation].play_jobs)
         # An ID without an operation: any job the offering plays.
         return {name for spec in operations.values() for name in spec.play_jobs}
 

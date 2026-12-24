@@ -303,7 +303,7 @@ class NextcloudClient(BaseClient):
 
         def as_int(value: object, default: int) -> int:
             try:
-                return int(value)  # type: ignore[call-overload]
+                return int(value)  # ty: ignore[invalid-argument-type]
             except (TypeError, ValueError):
                 return default
 

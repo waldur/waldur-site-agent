@@ -44,7 +44,7 @@ _VALID_DEFAULT_ACCOUNT_POLICIES = frozenset({"common", "individual", "none"})
 ACCOUNT_MARKER_PREFIX = "waldur-resource-"
 
 
-def _get_ldap_client(ldap_settings: dict):  # type: ignore[no-untyped-def]  # noqa: ANN202
+def _get_ldap_client(ldap_settings: dict):  # noqa: ANN202
     """Lazily import and instantiate the LDAP client if configured.
 
     Returns an LdapClient instance from waldur-site-agent-ldap-client.

@@ -707,9 +707,9 @@ reset password, and clean up.
 uvx prek run ruff --all-files
 
 # Type checking
-uvx prek run mypy --all-files
+uv run ty check
 
-# All checks
+# All pre-commit checks
 uvx prek run --all-files
 ```
 

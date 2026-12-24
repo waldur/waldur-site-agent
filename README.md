@@ -162,6 +162,7 @@ For operators deploying the agent:
 For contributors:
 
 - [Architecture & Plugin Development](docs/architecture.md)
+- [Type checking](docs/type-checking.md)
 - [Releasing Guide](docs/releasing.md)
 
 ## Plugins

@@ -367,7 +367,7 @@ def _series_value(raw: object) -> float | None:
     otherwise lower a bill.
     """
     try:
-        value = float(raw)  # type: ignore[arg-type]
+        value = float(raw)  # ty: ignore[invalid-argument-type]
     except (TypeError, ValueError):
         return None
     if not math.isfinite(value):
@@ -746,7 +746,7 @@ class PrometheusClient:
                 except PrometheusError:
                     continue  # a size limit such as 512MiB
             self._server_retention = min(durations) if durations else None
-        return self._server_retention  # type: ignore[return-value]
+        return self._server_retention  # ty: ignore[invalid-explicit-return]
 
     def lowest_timestamp(self) -> float | None:
         """The Unix time of the oldest sample Prometheus holds, or None when unknown.
@@ -796,7 +796,7 @@ class PrometheusClient:
             if lowest is not None and lowest > time.time():
                 lowest = None
             self._lowest_timestamp = lowest
-        return self._lowest_timestamp  # type: ignore[return-value]
+        return self._lowest_timestamp  # ty: ignore[invalid-explicit-return]
 
     def covered_since(self, now: datetime.datetime) -> tuple[float | None, str]:
         """The earliest instant Prometheus is taken to hold in full, and why.

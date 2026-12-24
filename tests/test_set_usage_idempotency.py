@@ -414,7 +414,7 @@ class TestSubmitTotalUsageIdempotencyIntegration(unittest.TestCase):
             waldur_resource=waldur_resource,
             # Deliberately off-annotation: the signature says float, and the
             # point of this test is what happens when a backend hands over a
-            # Decimal regardless. mypy checks the plugins but nothing enforces
+            # Decimal regardless. ty checks the plugins but nothing enforces
             # the report's value type at runtime.
             total_usage={"cpu": decimal.Decimal("150.50")},  # type: ignore[dict-item]
             waldur_components=offering_components,

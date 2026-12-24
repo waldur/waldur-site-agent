@@ -1,4 +1,3 @@
-# mypy: disable-error-code="attr-defined"
 """OpenNebula client for waldur site agent.
 
 This module provides a client for communicating with OpenNebula via the
@@ -1729,7 +1728,7 @@ class OpenNebulaClient(BaseClient):
             backend_id=vdc.NAME,
         )
 
-    def create_resource(  # type: ignore[override]
+    def create_resource(
         self,
         name: str,
         description: str,

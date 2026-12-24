@@ -1122,7 +1122,7 @@ class Importer:
             action["error"] = "resource project was not created"
             return
         try:
-            self.rancher.annotate_project(  # type: ignore[union-attr]
+            self.rancher.annotate_project(  # ty: ignore[missing-union-attribute]
                 project["rancher_project_id"], RESOURCE_PROJECT_ANNOTATION, rp_uuid
             )
             action["done"] = True

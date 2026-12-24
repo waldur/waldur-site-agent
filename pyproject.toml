@@ -52,7 +52,9 @@ dev = [
     "respx>=0.22.0,<0.23",
     "httpx>=0.28.1,<0.29",
     "ruff>=0.12.1,<0.13",
-    "mypy>=1.18.2",
+    # Pinned: ty's minor releases may report new errors; upgraded with their
+    # fixes, not in a dependency refresh. Same version as waldur-mastermind.
+    "ty==1.5.0",
     "types-pyyaml>=6.0.12.20240311,<7",
 
     "jinja2>=3.0.0,<4.0",
@@ -76,8 +78,8 @@ build-backend = "hatchling.build"
 [tool.poe.tasks]
 pre.cmd = "uvx prek run --all-files"
 pre.help = "Run pre-commit checks"
-mypy.cmd = "uvx prek run mypy --all-files"
-mypy.help = "Run mypy checks"
+types.cmd = "uv run ty check"
+types.help = "Check types with ty"
 format.cmd = "ruff format ."
 format.help = "Format code with Ruff"
 ruff.cmd = "ruff check waldur_site_agent --fix"
@@ -176,20 +178,37 @@ members = [
     "plugins/*",
 ]
 
-[tool.mypy]
-explicit_package_bases = true
-exclude = ["ci/"]
+# See docs/type-checking.md.
+[tool.ty]
+# The errors that were there when ty replaced mypy. ty reports only what is not
+# recorded here.
+baseline = "ty-baseline.json"
 
-# The mypy hook installs waldur-api-client (same pin as above) for its STOMP
-# message types, which type the event handlers. The REST half of the client is
-# ~2,300 generated modules and stays untyped (skipped), as it was before.
-[[tool.mypy.overrides]]
-module = "waldur_api_client.*"
-follow_imports = "skip"
+[tool.ty.src]
+include = ["waldur_site_agent", "plugins", "scripts"]
+exclude = ["plugins/*/tests/"]
 
-# A missing module must fail, not silently become Any: that would turn the
-# handlers' contract check off without a single error.
-[[tool.mypy.overrides]]
-module = "waldur_api_client.stomp_messages"
-follow_imports = "normal"
-ignore_missing_imports = false
+[tool.ty.environment]
+# The oldest supported interpreter, and Linux whatever the developer runs: the
+# baseline is one for everybody.
+python-version = "3.10"
+python-platform = "linux"
+
+[tool.ty.analysis]
+# Installed only on Python 3.10, where the standard library has no tomllib.
+allowed-unresolved-imports = ["tomli"]
+
+[tool.ty.rules]
+# Backends name some parameters differently from the base class. mypy did not
+# report it either.
+lost-keyword-for-regular-parameter = "ignore"
+# A mypy-style `type: ignore` with a code does nothing in ty.
+unused-type-ignore-comment = "ignore"
+
+# pyone builds its objects from OpenNebula's XML at run time, so its classes
+# declare almost none of the attributes they have.
+[[tool.ty.overrides]]
+include = ["plugins/opennebula/waldur_site_agent_opennebula/client.py"]
+
+[tool.ty.overrides.rules]
+missing-attribute = "ignore"

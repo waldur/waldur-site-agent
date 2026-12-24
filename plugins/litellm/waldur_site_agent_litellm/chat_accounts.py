@@ -112,7 +112,7 @@ def created_before(account: dict, cutoff: int | None) -> bool:
     if cutoff is None:
         return False
     try:
-        created = int(account.get("created_at"))  # type: ignore[arg-type]
+        created = int(account.get("created_at"))  # ty: ignore[invalid-argument-type]
     except (TypeError, ValueError):
         return False
     return created < cutoff
