@@ -1,9 +1,14 @@
 """Tests for WaldurClient with mocked waldur_api_client responses."""
 
+import datetime
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
+import httpx
 import pytest
+from waldur_api_client.models.offering_user_state import OfferingUserState
+from waldur_api_client.models.order_state import OrderState
+from waldur_api_client.types import UNSET
 
 from waldur_site_agent.backend.exceptions import BackendError
 
@@ -496,6 +501,7 @@ class TestBaseClientMethods:
                 client=client._api_client,
                 offering_uuid=ORDER_UUID,
                 page_size=1,
+                state=UNSET,
             )
 
     def test_ping_success(self, client):
@@ -637,3 +643,77 @@ class TestSetResourceEndDate:
             client.set_resource_end_date(RESOURCE_UUID, None)
             mock_set.assert_called_once()
             assert mock_set.call_args.kwargs["body"].end_date is None
+
+
+class TestListFilters:
+    """The query each listing sends: the filters given, and nothing for the others."""
+
+    @pytest.mark.parametrize(
+        ("call", "query"),
+        [
+            pytest.param(lambda c: c.list_marketplace_resources(), {}, id="resources"),
+            pytest.param(
+                lambda c: c.list_marketplace_resources(offering_uuid=RESOURCE_UUID),
+                {"offering_uuid": [str(RESOURCE_UUID)]},
+                id="resources of an offering",
+            ),
+            pytest.param(lambda c: c.list_marketplace_orders(), {}, id="orders"),
+            pytest.param(
+                lambda c: c.list_marketplace_orders(
+                    offering_uuid=RESOURCE_UUID, page_size=1, state=[OrderState.DONE]
+                ),
+                {"offering_uuid": [str(RESOURCE_UUID)], "page_size": ["1"], "state": ["done"]},
+                id="orders with every filter",
+            ),
+            pytest.param(
+                lambda c: c.list_offering_users(
+                    str(RESOURCE_UUID), state=[OfferingUserState.OK]
+                ),
+                {
+                    "offering_uuid": [str(RESOURCE_UUID)],
+                    "is_restricted": ["false"],
+                    "state": ["OK"],
+                },
+                id="offering users",
+            ),
+            pytest.param(
+                lambda c: c.get_component_user_usages(
+                    RESOURCE_UUID, datetime.date(2026, 12, 1)
+                ),
+                {
+                    "resource_uuid": [str(RESOURCE_UUID)],
+                    "component_usage__billing_period": ["2026-12-01"],
+                },
+                id="user usages of a month",
+            ),
+            pytest.param(
+                lambda c: c.resolve_user_by_field("a@example.com", "email"),
+                {"email": ["a@example.com"]},
+                id="user by email",
+            ),
+            pytest.param(
+                lambda c: c.resolve_user_by_field("alice", "username"),
+                {"username": ["alice"]},
+                id="user by username",
+            ),
+        ],
+    )
+    def test_query(self, client, call, query):
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json=[])
+
+        transport = httpx.MockTransport(respond)
+        client._api_client.set_httpx_client(
+            httpx.Client(base_url="https://waldur-b.example.com", transport=transport)
+        )
+
+        call(client)
+
+        params = requests[0].url.params
+        sent = {key: params.get_list(key) for key in params if key != "page"}
+        if "page_size" not in query:
+            sent.pop("page_size", None)  # sync_all adds its own
+        assert sent == query
