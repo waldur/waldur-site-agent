@@ -379,17 +379,6 @@ class TestUserResolution:
             result = client.resolve_user_by_cuid("nonexistent-cuid")
             assert result is None
 
-    def test_resolve_user_by_email(self, client):
-        mock_user = MagicMock()
-        mock_user.uuid = USER_UUID
-
-        with patch(
-            "waldur_api_client.api.users.users_list.sync",
-            return_value=[mock_user],
-        ):
-            result = client.resolve_user_by_field("user@example.com", "email")
-            assert result == USER_UUID
-
     def test_resolve_user_via_identity_bridge(self, client):
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -688,7 +677,7 @@ class TestListFilters:
             ),
             pytest.param(
                 lambda c: c.resolve_user_by_field("a@example.com", "email"),
-                {"email": ["a@example.com"]},
+                {"email": ["a@example.com"], "field": ["uuid", "email"]},
                 id="user by email",
             ),
             pytest.param(
@@ -781,3 +770,92 @@ class TestPagination:
             ("/api/marketplace-resources/", "1"),
             ("/api/marketplace-orders/", "1"),
         ]
+
+
+class TestExactLookups:
+    """Waldur B filters users by email and roles by name as substrings, ignoring case."""
+
+    @pytest.fixture()
+    def serve(self, client):
+        """Return a function that sets the items Waldur B has, filtered and paged like there."""
+
+        def serve(items):
+            def respond(request):
+                params = request.url.params
+                matches = [
+                    item
+                    for item in items
+                    if all(
+                        params[key].lower() in item[key].lower()
+                        for key in ("email", "name")
+                        if key in params
+                    )
+                ]
+                page = int(params.get("page", 1))
+                page_size = int(params.get("page_size", 10))
+                start = (page - 1) * page_size
+                headers = {}
+                if start + page_size < len(matches):
+                    next_url = request.url.copy_set_param("page", page + 1)
+                    headers["Link"] = f'<{next_url}>; rel="next"'
+                return httpx.Response(
+                    200, json=matches[start : start + page_size], headers=headers
+                )
+
+            client._api_client.set_httpx_client(
+                httpx.Client(
+                    base_url="https://waldur-b.example.com",
+                    transport=httpx.MockTransport(respond),
+                )
+            )
+
+        return serve
+
+    @staticmethod
+    def _user(number, email):
+        return {"uuid": str(UUID(int=number)), "email": email}
+
+    @staticmethod
+    def _role(number, name, content_type="project"):
+        return {"uuid": str(UUID(int=number)), "name": name, "content_type": content_type}
+
+    def test_email_of_another_user_contains_the_email(self, client, serve):
+        serve([self._user(1, "joann@example.com"), self._user(2, "ann@example.com")])
+        assert client.resolve_user_by_field("ann@example.com", "email") == UUID(int=2)
+
+    def test_email_match_on_a_later_page(self, client, serve):
+        others = [self._user(n, f"{n}ann@example.com") for n in range(1, 251)]
+        serve([*others, self._user(251, "ann@example.com")])
+        assert client.resolve_user_by_field("ann@example.com", "email") == UUID(int=251)
+
+    def test_email_case_is_ignored(self, client, serve):
+        serve([self._user(1, "Ann@Example.com")])
+        assert client.resolve_user_by_field("aNN@example.com", "email") == UUID(int=1)
+
+    def test_email_without_exact_match_is_not_found(self, client, serve):
+        serve([self._user(1, "joann@example.com")])
+        assert client.resolve_user_by_field("ann@example.com", "email") is None
+
+    def test_email_shared_by_several_users_is_not_resolved(self, client, serve, caplog):
+        serve([self._user(1, "ann@example.com"), self._user(2, "ANN@example.com")])
+        assert client.resolve_user_by_field("ann@example.com", "email") is None
+        assert "2 users on Waldur B have it" in caplog.text
+
+    def test_role_name_contained_in_another(self, client, serve):
+        serve([self._role(1, "LEAD PROJECT.ADMIN"), self._role(2, "PROJECT.ADMIN")])
+        assert client._get_role_uuid("PROJECT.ADMIN") == str(UUID(int=2))
+
+    def test_role_match_on_a_later_page(self, client, serve):
+        others = [self._role(n, f"{n} PROJECT.ADMIN") for n in range(1, 251)]
+        serve([*others, self._role(251, "PROJECT.ADMIN")])
+        assert client._get_role_uuid("PROJECT.ADMIN") == str(UUID(int=251))
+
+    def test_role_of_the_same_name_in_another_scope(self, client, serve):
+        serve([self._role(1, "Reader", "customer"), self._role(2, "Reader")])
+        assert client._get_role_uuid("Reader") == str(UUID(int=2))
+
+    @pytest.mark.parametrize("name", ["PROJECT.ADMINISTRATOR", "project.admin"])
+    def test_role_without_exact_match_is_not_found(self, client, serve, name):
+        serve([self._role(1, name)])
+        with pytest.raises(ValueError, match="Role PROJECT.ADMIN not found"):
+            client._get_role_uuid("PROJECT.ADMIN")
