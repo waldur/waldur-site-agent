@@ -60,6 +60,19 @@ logger = logging.getLogger(__name__)
 TERMINAL_ERROR_STATES = {OrderState.ERRED, OrderState.CANCELED, OrderState.REJECTED}
 
 
+def _source_project_uuid(project_backend_id: str) -> UUID | None:
+    """Return the Waldur A project in a Waldur B project's ``{customer}_{project}`` backend_id.
+
+    None for a backend_id of another form, which this plugin did not write.
+    """
+    customer_uuid, _, project_uuid = project_backend_id.partition("_")
+    try:
+        UUID(customer_uuid)
+        return UUID(project_uuid)
+    except ValueError:
+        return None
+
+
 class WaldurBackend(backends.BaseBackend):
     """Backend that federates to another Waldur instance.
 
@@ -1769,12 +1782,40 @@ class WaldurBackend(backends.BaseBackend):
     # --- Resource Listing ---
 
     def list_resources(self) -> list[BackendResourceInfo]:
-        """List resources on Waldur B for the target offering."""
-        resources = self.client.list_resources()
-        return [
-            BackendResourceInfo(
-                backend_id=resource.name,
-                parent_id=resource.organization,
+        """List the live resources on Waldur B that belong to a Waldur A project.
+
+        A project on Waldur B names its Waldur A project in ``backend_id`` (see
+        ``_pre_create_resource``). A resource of any other project is left out:
+        nothing says which Waldur A project it would go to.
+        """
+        project_backend_ids = self.client.list_project_backend_ids(
+            UUID(self.target_customer_uuid)
+        )
+        resources = []
+        for resource in self.client.list_resources():
+            try:
+                waldur_b_project_uuid = UUID(resource.organization)
+            except ValueError:
+                waldur_b_project_uuid = None
+            backend_id = (
+                project_backend_ids.get(waldur_b_project_uuid, "")
+                if waldur_b_project_uuid is not None
+                else ""
             )
-            for resource in resources
-        ]
+            source_project_uuid = _source_project_uuid(backend_id)
+            if source_project_uuid is None:
+                logger.info(
+                    "Skipping resource %s: its project %s on Waldur B is not linked to a "
+                    "Waldur A project",
+                    resource.name,
+                    resource.organization or "<missing>",
+                )
+                continue
+            resources.append(
+                BackendResourceInfo(
+                    backend_id=resource.name,
+                    parent_id=resource.organization,
+                    project_uuid=source_project_uuid,
+                )
+            )
+        return resources

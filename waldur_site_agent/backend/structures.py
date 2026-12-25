@@ -1,6 +1,7 @@
 """Common structures shared between different backends."""
 
 from dataclasses import dataclass, field
+from uuid import UUID
 
 
 @dataclass
@@ -37,3 +38,6 @@ class BackendResourceInfo:
     # Access endpoints to surface in Waldur, e.g.
     # [{"name": "API", "url": "https://host:port/v1"}].
     endpoints: list = field(default_factory=list)
+    # UUID of the resource's project in Waldur, for backends that keep it. An import uses
+    # it as is; without it, the project is looked up by the slug in ``parent_id``.
+    project_uuid: UUID | None = None

@@ -20,6 +20,7 @@ replacing the `marketplace_remote` Django app with a stateless, polling-based ap
 | Update limits | Update order on Waldur B, with component conversion |
 | Add / remove members | Resolves users on Waldur B and adds / removes project roles there |
 | Pause / downscale / restore | **No-op** — returns `True` without changing anything on Waldur B |
+| Import resources | Offers resources of linked projects on Waldur B (see [Resource Import](#resource-import)) |
 | Usage reporting | Usage from Waldur B, converted back to Waldur A components |
 
 ## Overview
@@ -911,6 +912,19 @@ On each resource creation, the plugin:
 1. Searches for an existing project on Waldur B with the matching `backend_id`
 2. Creates a new project under the configured `target_customer_uuid` if not found
 3. Uses the project for all subsequent operations on that resource
+
+## Resource Import
+
+With `resource_import_enabled: true` on the offering, a backend resource request from Waldur A
+offers the resources of the target offering that Waldur A does not have yet:
+
+- **Project**: a resource goes to the Waldur A project named in the `backend_id` of its Waldur B
+  project (see [Project Mapping](#project-mapping)). A resource in any other project is skipped
+  and logged, because nothing says which Waldur A project it belongs to. To offer it, set the
+  `backend_id` of its Waldur B project to `{customer_uuid_on_A}_{project_uuid_on_A}`. The plugin
+  then treats that project as its own, and also syncs its members, description and end date.
+- **Organization**: only projects of `target_customer_uuid` are considered.
+- **State**: only resources in state OK, Erred or Updating on Waldur B are offered.
 
 ## Testing
 

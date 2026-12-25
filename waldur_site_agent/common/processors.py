@@ -5523,8 +5523,12 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
     def process_offering(self) -> None:
         """This function is blank because the processor operates over backend resource request."""
 
-    def _process_importable_resource(self, local_resource_info: BackendResourceInfo) -> None:
-        logger.info("Processing importable resource %s", local_resource_info.backend_id)
+    def _find_project_uuid(self, local_resource_info: BackendResourceInfo) -> UUID | None:
+        """Return the Waldur project of a backend resource, or None if it has none."""
+        if local_resource_info.project_uuid is not None:
+            # Not looked up: the project listings hide projects the agent has no role in.
+            return local_resource_info.project_uuid
+
         project_prefix = self.offering.backend_settings.get("project_prefix", "")
         parent_id = local_resource_info.parent_id
         if not parent_id.startswith(project_prefix):
@@ -5533,7 +5537,7 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
                 parent_id,
                 local_resource_info.backend_id,
             )
-            return
+            return None
 
         project_slug = parent_id.removeprefix(project_prefix)
         waldur_projects = projects_list.sync(
@@ -5547,8 +5551,15 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
                 project_slug,
                 local_resource_info.backend_id,
             )
+            return None
+        return present(waldur_projects[0].uuid, "project.uuid")
+
+    def _process_importable_resource(self, local_resource_info: BackendResourceInfo) -> None:
+        logger.info("Processing importable resource %s", local_resource_info.backend_id)
+        project_uuid = self._find_project_uuid(local_resource_info)
+        if project_uuid is None:
             return
-        project_uuid = present(waldur_projects[0].uuid, "project.uuid")
+
         existing_backend_resources = backend_resources_list.sync_all(
             backend_id=local_resource_info.backend_id,
             project_uuid=project_uuid,
@@ -5599,10 +5610,13 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
     def _get_waldur_resources(self) -> dict[str, WaldurResource]:
         waldur_resources = marketplace_provider_resources_list.sync_all(
             offering_uuid=[self.offering.uuid],
+            # Every state but Terminated: Waldur still manages these.
             state=[
+                ResourceState.CREATING,
                 ResourceState.OK,
                 ResourceState.ERRED,
-                ResourceState.CREATING,
+                ResourceState.UPDATING,
+                ResourceState.TERMINATING,
             ],
             client=self.waldur_rest_client,
         )

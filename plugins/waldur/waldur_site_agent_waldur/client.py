@@ -51,6 +51,7 @@ from waldur_api_client.models.request_types import RequestTypes
 from waldur_api_client.models.resource import Resource
 from waldur_api_client.models.resource_end_date_request import ResourceEndDateRequest
 from waldur_api_client.models.resource_field_enum import ResourceFieldEnum
+from waldur_api_client.models.resource_state import ResourceState
 from waldur_api_client.models.resource_terminate_request import ResourceTerminateRequest
 from waldur_api_client.models.resource_update_limits_request import (
     ResourceUpdateLimitsRequest,
@@ -91,6 +92,13 @@ IN_FLIGHT_ORDER_STATES = [
     OrderState.PENDING_PROVIDER,
     OrderState.PENDING_START_DATE,
     OrderState.EXECUTING,
+]
+
+# Resources in place on Waldur B: neither still being created nor on their way out.
+LIVE_RESOURCE_STATES = [
+    ResourceState.OK,
+    ResourceState.ERRED,
+    ResourceState.UPDATING,
 ]
 
 # Default role name for project members (used to look up role UUID)
@@ -386,21 +394,27 @@ class WaldurClient(BaseClient):
         self,
         offering_uuid: UUID | None = None,
         page_size: int | None = None,
+        states: list[ResourceState] | None = None,
     ) -> list[Resource]:
-        """List marketplace resources on Waldur B, optionally filtered by offering.
+        """List marketplace resources on Waldur B, optionally filtered by offering and state.
+
+        Waldur returns terminated resources too unless ``states`` leaves them out.
 
         Returns every resource, or only the first page when ``page_size`` is given.
         """
         offering_filter = [offering_uuid] if offering_uuid is not None else UNSET
+        state_filter = states if states is not None else UNSET
         if page_size is not None:
             return marketplace_resources_list.sync(
                 client=self._api_client,
                 offering_uuid=offering_filter,
+                state=state_filter,
                 page_size=page_size,
             )
         return marketplace_resources_list.sync_all(
             client=self._api_client,
             offering_uuid=offering_filter,
+            state=state_filter,
         )
 
     def set_resource_end_date(
@@ -432,6 +446,17 @@ class WaldurClient(BaseClient):
         re-read the project's current state instead of a stale cached copy.
         """
         self._project_cache.clear()
+
+    def list_project_backend_ids(self, customer_uuid: UUID) -> dict[UUID, str]:
+        """Map the projects of an organization on Waldur B to their backend_id."""
+        projects = projects_list.sync_all(
+            client=self._api_client,
+            customer=[customer_uuid],
+            field=[ProjectFieldEnum.UUID, ProjectFieldEnum.BACKEND_ID],
+        )
+        return {
+            project.uuid: project.backend_id or "" for project in projects if project.uuid
+        }
 
     def _fetch_b_project(self, backend_id: str) -> Project | None:
         """Fetch the Waldur B project by backend_id, cached for the cycle."""
@@ -873,9 +898,10 @@ class WaldurClient(BaseClient):
     # --- BaseClient Abstract Method Implementations ---
 
     def list_resources(self) -> list[ClientResource]:
-        """List resources on Waldur B for the configured offering."""
+        """List the live resources on Waldur B for the configured offering."""
         resources = self.list_marketplace_resources(
-            offering_uuid=UUID(self.offering_uuid)
+            offering_uuid=UUID(self.offering_uuid),
+            states=LIVE_RESOURCE_STATES,
         )
         return [
             ClientResource(
