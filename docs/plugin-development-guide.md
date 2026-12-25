@@ -1484,9 +1484,12 @@ When implementing a new backend plugin with an LLM, follow these steps in order:
 - `waldur_site_agent/backend/clients.py` — Base client class.
 - `waldur_site_agent/backend/structures.py` — Data structures
   (`ClientResource`, `Association`, `BackendResourceInfo` with fields
-  `backend_id`, `parent_id`, `effective_id`, `users`, `usage`, `limits`,
-  `pending_order_id`, `backend_metadata`, `endpoints` — a list of
-  `{"name": …, "url": …}` access endpoints pushed to Waldur).
+  `backend_id`, `parent_id`, `project_uuid`, `effective_id`, `users`,
+  `usage`, `limits`, `pending_order_id`, `backend_metadata`, `endpoints` —
+  a list of `{"name": …, "url": …}` access endpoints pushed to Waldur).
+  `list_resources` sets `project_uuid` when the backend stores the UUID of
+  the Waldur project; otherwise an import finds the project by its slug,
+  `parent_id` without `project_prefix`.
 - `waldur_site_agent/backend/exceptions.py` — `BackendError`,
   `DuplicateResourceError`, and the
   `OfferingUser*RequiredError` exceptions used by username backends.
