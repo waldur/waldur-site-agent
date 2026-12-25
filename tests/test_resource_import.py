@@ -15,6 +15,7 @@ from waldur_api_client.models.backend_resource_req_state_enum import (
 from waldur_api_client.models.provider_offering_details import ProviderOfferingDetails
 from waldur_api_client.models.service_provider import ServiceProvider
 import datetime
+import json
 
 import uuid
 
@@ -29,6 +30,7 @@ class BackendResourceRequestTest(TestCase):
         respx.start()
         self.project_prefix = "w-"
         self.project_slug = "test-project"
+        self.project_uuid = uuid.uuid4()
         self.offering = structures.Offering(
             name="test-offering",
             waldur_offering_uuid=str(uuid.uuid4()),
@@ -173,3 +175,121 @@ class BackendResourceRequestTest(TestCase):
 
         mock_backend.list_resources.assert_called_once()
         mock_backend.get_resource_limits.assert_called_once()
+
+    def _offer(
+        self,
+        local_resource: backend_structures.BackendResourceInfo,
+        backend_settings: dict,
+        projects_override: list[dict] | None = None,
+    ) -> list[dict]:
+        """Run a request over one backend resource and return what was sent to Waldur."""
+        respx.reset()  # A subtest must not see the calls of the previous one.
+        self.offering.backend_settings = backend_settings
+        self.mock_waldur_client()
+        projects = [
+            Project(slug="another-project", uuid=uuid.uuid4()).to_dict(),
+            Project(slug=self.project_slug, uuid=self.project_uuid).to_dict(),
+        ]
+
+        def list_projects(request: httpx.Request) -> httpx.Response:
+            if projects_override is not None:
+                return httpx.Response(200, json=projects_override)
+            # Like Waldur (django_filters.CharFilter -> CharField(strip=True)),
+            # which strips whitespace and ignores an empty slug.
+            slug = (request.url.params.get("slug") or "").strip()
+            return httpx.Response(200, json=[p for p in projects if not slug or p["slug"] == slug])
+
+        self.projects_route = respx.get(f"{self.BASE_URL}/api/projects/").mock(
+            side_effect=list_projects
+        )
+        respx.get(f"{self.BASE_URL}/api/backend-resources/").mock(
+            side_effect=None, return_value=httpx.Response(200, json=[])
+        )
+        create_route = respx.post(f"{self.BASE_URL}/api/backend-resources/")
+
+        backend = backends.UnknownBackend()
+        backend.backend_type = "test"
+        backend.list_resources = mock.Mock(return_value=[local_resource])
+        backend.get_resource_limits = mock.Mock(return_value={})
+        with mock.patch(
+            "waldur_site_agent.common.processors.utils.get_backend_for_offering",
+            return_value=(backend, "1.0.0"),
+        ):
+            processor = OfferingImportableResourcesProcessor(
+                self.offering, self.waldur_rest_client
+            )
+            processor.process_request(self.request_uuid)
+
+        # Skipping a resource does not fail the request.
+        set_done_url = (
+            f"{self.BASE_URL}/api/backend-resource-requests/{self.request_uuid}/set_done/"
+        )
+        self.assertTrue(respx.post(set_done_url).called)
+        return [json.loads(call.request.content) for call in create_route.calls]
+
+    def test_resource_is_offered_in_its_parent_project(self):
+        cases = [
+            ({"project_prefix": self.project_prefix}, self.project_account),
+            ({}, self.project_slug),
+            ({"project_prefix": None}, self.project_slug),
+            ({"project_prefix": ""}, self.project_slug),
+        ]
+        for backend_settings, parent_id in cases:
+            with self.subTest(backend_settings=backend_settings, parent_id=parent_id):
+                resource = backend_structures.BackendResourceInfo(
+                    backend_id="test-resource-id", parent_id=parent_id
+                )
+                offered = self._offer(resource, backend_settings=backend_settings)
+
+                self.assertEqual(
+                    [("test-resource-id", self.project_uuid)],
+                    [(item["backend_id"], uuid.UUID(item["project"])) for item in offered],
+                )
+
+    def test_resource_without_parent_project_is_not_offered(self):
+        settings_cases = [
+            {},
+            {"project_prefix": None},
+            {"project_prefix": ""},
+            {"project_prefix": self.project_prefix},
+        ]
+        for parent_id in ("", "   ", None):
+            resource = backend_structures.BackendResourceInfo(
+                backend_id="test-resource-id",
+                parent_id=parent_id,  # ty: ignore[invalid-argument-type]
+            )
+            for backend_settings in settings_cases:
+                with self.subTest(parent_id=parent_id, backend_settings=backend_settings):
+                    self.assertEqual([], self._offer(resource, backend_settings=backend_settings))
+                    self.assertFalse(self.projects_route.called)
+
+    def test_resource_whose_parent_is_only_the_prefix_or_whitespace_is_not_offered(self):
+        for parent_id in (self.project_prefix, f"{self.project_prefix}   "):
+            with self.subTest(parent_id=parent_id):
+                resource = backend_structures.BackendResourceInfo(
+                    backend_id="test-resource-id", parent_id=parent_id
+                )
+                self.assertEqual(
+                    [],
+                    self._offer(resource, backend_settings={"project_prefix": self.project_prefix}),
+                )
+                self.assertFalse(self.projects_route.called)
+
+    def test_resource_is_not_offered_when_project_lookup_is_ambiguous_or_mismatched(self):
+        resource = backend_structures.BackendResourceInfo(
+            backend_id="test-resource-id", parent_id=self.project_account
+        )
+        mismatched = [Project(slug="another-project", uuid=uuid.uuid4()).to_dict()]
+        ambiguous = [
+            Project(slug=self.project_slug, uuid=self.project_uuid).to_dict(),
+            Project(slug="another-project", uuid=uuid.uuid4()).to_dict(),
+        ]
+        for name, response_projects in (("mismatched", mismatched), ("ambiguous", ambiguous)):
+            with self.subTest(case=name):
+                offered = self._offer(
+                    resource,
+                    backend_settings={"project_prefix": self.project_prefix},
+                    projects_override=response_projects,
+                )
+                self.assertEqual([], offered)
+                self.assertTrue(self.projects_route.called)

@@ -5529,9 +5529,9 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
             # Not looked up: the project listings hide projects the agent has no role in.
             return local_resource_info.project_uuid
 
-        project_prefix = self.offering.backend_settings.get("project_prefix", "")
-        parent_id = local_resource_info.parent_id
-        if not parent_id.startswith(project_prefix):
+        project_prefix = self.offering.backend_settings.get("project_prefix") or ""
+        parent_id = local_resource_info.parent_id or ""
+        if parent_id.strip() and not parent_id.startswith(project_prefix):
             logger.info(
                 "The parent_id %s of the resource %s does not have a required prefix, skipping it",
                 parent_id,
@@ -5540,10 +5540,19 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
             return None
 
         project_slug = parent_id.removeprefix(project_prefix)
+        if not project_slug.strip():
+            # Waldur's CharFilter strips whitespace and ignores an empty slug,
+            # listing every project the agent can see.
+            logger.warning(
+                "The backend reports no parent project for the resource %s, skipping it",
+                local_resource_info.backend_id,
+            )
+            return None
+
         waldur_projects = projects_list.sync(
             slug=project_slug,
             client=self.waldur_rest_client,
-            field=[ProjectFieldEnum.UUID],
+            field=[ProjectFieldEnum.UUID, ProjectFieldEnum.SLUG],
         )
         if not waldur_projects:
             logger.info(
@@ -5552,13 +5561,22 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
                 local_resource_info.backend_id,
             )
             return None
+        if len(waldur_projects) != 1 or waldur_projects[0].slug != project_slug:
+            logger.warning(
+                "Expected a single Waldur project matching slug %s, got %d; "
+                "skipping resource %s import",
+                project_slug,
+                len(waldur_projects),
+                local_resource_info.backend_id,
+            )
+            return None
         return present(waldur_projects[0].uuid, "project.uuid")
 
-    def _process_importable_resource(self, local_resource_info: BackendResourceInfo) -> None:
+    def _process_importable_resource(self, local_resource_info: BackendResourceInfo) -> bool:
         logger.info("Processing importable resource %s", local_resource_info.backend_id)
         project_uuid = self._find_project_uuid(local_resource_info)
         if project_uuid is None:
-            return
+            return False
 
         existing_backend_resources = backend_resources_list.sync_all(
             backend_id=local_resource_info.backend_id,
@@ -5574,7 +5592,7 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
                 local_resource_info.backend_id,
                 project_uuid.hex,
             )
-            return
+            return False
 
         logger.info(
             "Submitting backend resource %s to Waldur project %s",
@@ -5596,6 +5614,7 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
             body=payload,
             client=self.waldur_rest_client,
         )
+        return True
 
     def _pre_process_backend_resource_request(self, request_uuid: str) -> None:
         backend_resource_request = backend_resource_requests_retrieve.sync(
@@ -5654,18 +5673,46 @@ class OfferingImportableResourcesProcessor(OfferingBaseProcessor):
 
             importable_resource_backend_ids = local_resources.keys() - waldur_resources.keys()
             logger.info(
-                "Found %d importable resources in the backend",
+                "Found %d backend resources absent in Waldur",
                 len(importable_resource_backend_ids),
             )
 
+            offered_count = 0
+            skipped_count = 0
+            failed_count = 0
             for backend_id in importable_resource_backend_ids:
                 try:
                     local_resource = local_resources[backend_id]
-                    self._process_importable_resource(local_resource)
+                    if self._process_importable_resource(local_resource):
+                        offered_count += 1
+                    else:
+                        skipped_count += 1
                 except Exception as e:
+                    failed_count += 1
                     logger.error(
                         "Unable to process importable resource %s reason: %s", backend_id, e
                     )
+
+            if importable_resource_backend_ids and offered_count == 0 and skipped_count > 0:
+                logger.warning(
+                    "Skipped all %d backend resources for offering %s (offered=%d, skipped=%d, "
+                    "failed=%d)",
+                    len(importable_resource_backend_ids),
+                    self.offering.name,
+                    offered_count,
+                    skipped_count,
+                    failed_count,
+                )
+            else:
+                logger.info(
+                    "Processed %d backend resources for offering %s (offered=%d, skipped=%d, "
+                    "failed=%d)",
+                    len(importable_resource_backend_ids),
+                    self.offering.name,
+                    offered_count,
+                    skipped_count,
+                    failed_count,
+                )
 
             logger.info("Setting backend resource request %s as done", request_uuid)
             backend_resource_requests_set_done.sync(
